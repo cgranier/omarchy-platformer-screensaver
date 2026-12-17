@@ -12,7 +12,7 @@ Window {
   id: previewWin
   width: 1280
   height: 720
-  visible: true
+  visible: false
   title: "Omarchy Platformer Screensaver"
   color: currentPalette.darkerBg
 
@@ -33,7 +33,6 @@ Window {
   property string lastThemeRaw: ""
   property int paletteRevision: 0
   property var savedScores: ({})
-  visibility: fullScreenMode ? Window.FullScreen : Window.Windowed
 
   property var currentPalette: ({
     isLight: false,
@@ -185,8 +184,8 @@ Window {
 
   // Short grace window so releasing launch keys / mouse tremor doesn't insta-dismiss
   Timer {
-    running: previewWin.screensaverMode
-    interval: 350
+    running: previewWin.screensaverMode && previewWin.visible
+    interval: 450
     repeat: false
     onTriggered: previewWin.dismissArmed = true
   }
@@ -249,16 +248,21 @@ Window {
     if (playMode && gameCanvas.gameState && !gameCanvas.gameState.manualMode) {
       gameCanvas.gameState.manualMode = true
     }
-    keyRoot.forceActiveFocus()
+    // Map the window ONCE in its final state (fullscreen or windowed) so Qt
+    // never tears down and recreates the Wayland surface and drops keyboard focus.
+    if (fullScreenMode) previewWin.showFullScreen()
+    else previewWin.show()
+    Qt.callLater(function() { keyRoot.forceActiveFocus() })
   }
 
   onActiveChanged: if (active) Qt.callLater(function() { keyRoot.forceActiveFocus() })
   onVisibleChanged: if (visible) Qt.callLater(function() { keyRoot.forceActiveFocus() })
 
+  // Keep keyRoot focused if Wayland activation arrives slightly after map.
   Timer {
-    running: true
-    interval: 80
-    repeat: false
+    running: previewWin.visible && !keyRoot.activeFocus
+    interval: 100
+    repeat: true
     onTriggered: keyRoot.forceActiveFocus()
   }
 
