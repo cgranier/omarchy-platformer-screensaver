@@ -3,8 +3,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="$HOME/.local/share/omarchy-platformer-screensaver"
+OVERRIDE_BIN_DIR="$INSTALL_DIR/override-bin"
 BIN_DIR="$HOME/.local/bin"
 APPS_DIR="$HOME/.local/share/applications"
+UWSM_ENV_DIR="$HOME/.config/uwsm/env.d"
+UWSM_ENV_FILE="$UWSM_ENV_DIR/omarchy-platformer-screensaver.conf"
+MENU_EXT_DIR="$HOME/.config/omarchy/extensions"
+MENU_EXT_FILE="$MENU_EXT_DIR/omarchy-menu.jsonc"
+BASH_PROFILE="$HOME/.bash_profile"
+
+MARKER_START="# >>> omarchy-platformer-screensaver >>>"
+MARKER_END="# <<< omarchy-platformer-screensaver <<<"
 
 set_default=false
 
@@ -18,8 +27,9 @@ Installs the Omarchy Platformer Screensaver for the current user:
   - App entry  -> ~/.local/share/applications/omarchy-platformer.desktop
 
 Options:
-  --set-default   Also shadow ~/.local/bin/omarchy-launch-screensaver so this
-                  becomes your default Omarchy idle & menu screensaver.
+  --set-default   Wire this up as your default Omarchy idle & menu screensaver
+                  (adds a dedicated override-bin PATH hook for omarchy-launch-screensaver
+                  and menu extension — cleanly reversible via ./uninstall.sh).
   -h, --help      Show this help
 EOF
 }
@@ -76,9 +86,51 @@ echo "Installed Omarchy Platformer Screensaver to $INSTALL_DIR"
 echo "CLI command: omarchy-platformer-screensaver [force|--play|--windowed|--stage 1-7|--random]"
 
 if [[ "$set_default" == "true" ]]; then
+  # Dedicated override directory containing ONLY omarchy-launch-screensaver so
+  # nothing else in ~/.local/bin unexpectedly shadows system binaries.
+  mkdir -p "$OVERRIDE_BIN_DIR" "$UWSM_ENV_DIR" "$MENU_EXT_DIR"
+  ln -sf "$INSTALL_DIR/launch.sh" "$OVERRIDE_BIN_DIR/omarchy-launch-screensaver"
   ln -sf "$INSTALL_DIR/launch.sh" "$BIN_DIR/omarchy-launch-screensaver"
-  echo "Wired as default screensaver via $BIN_DIR/omarchy-launch-screensaver"
-  if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
-    echo "Note: ensure $BIN_DIR is ahead of /usr/share/omarchy/bin in your PATH."
+
+  # 1. UWSM session env (applies to desktop session on next login)
+  cat > "$UWSM_ENV_FILE" <<'EOF'
+# Managed by omarchy-platformer-screensaver (removed by uninstall.sh)
+export PATH="$HOME/.local/share/omarchy-platformer-screensaver/override-bin:$PATH"
+EOF
+
+  # 2. Login shell hook (applies immediately to omarchy.idle's `bash -lc` invocations)
+  if [[ ! -f "$BASH_PROFILE" ]]; then
+    cat > "$BASH_PROFILE" <<'EOF'
+# Standard login shell bootstrap
+[[ -f ~/.profile ]] && source ~/.profile
+[[ -f ~/.bashrc ]] && source ~/.bashrc
+EOF
   fi
+
+  if ! grep -Fq "$MARKER_START" "$BASH_PROFILE"; then
+    cat >> "$BASH_PROFILE" <<EOF
+
+$MARKER_START
+export PATH="\$HOME/.local/share/omarchy-platformer-screensaver/override-bin:\$PATH"
+$MARKER_END
+EOF
+  fi
+
+  # 3. Omarchy Menu extension (hot-reloads live without restarting the shell)
+  if [[ ! -f "$MENU_EXT_FILE" ]]; then
+    cat > "$MENU_EXT_FILE" <<'EOF'
+{
+  // Managed by omarchy-platformer-screensaver
+  "system.screensaver": {"icon":"󱄄","label":"Screensaver","action":"omarchy-platformer-screensaver force"}
+}
+EOF
+    echo "Updated Omarchy menu via $MENU_EXT_FILE"
+  elif grep -Fq "omarchy-platformer-screensaver" "$MENU_EXT_FILE"; then
+    echo "Omarchy menu already configured in $MENU_EXT_FILE"
+  else
+    echo "Note: $MENU_EXT_FILE already exists; to wire the Omarchy menu entry, add:"
+    echo '  "system.screensaver": {"icon":"󱄄","label":"Screensaver","action":"omarchy-platformer-screensaver force"}'
+  fi
+
+  echo "Wired as default Omarchy screensaver (active immediately for idle + menu)."
 fi
