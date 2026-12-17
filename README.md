@@ -74,7 +74,7 @@ Every pixel—sky, clouds, bricks, sprites, HUD, and effects—automatically ada
 ### User Install (Recommended)
 
 ```bash
-git clone ssh://git@gitex/carlos/platformer.git omarchy-platformer-screensaver
+git clone https://github.com/cgranier/omarchy-platformer-screensaver.git
 cd omarchy-platformer-screensaver
 
 # Install launcher & app entry only:

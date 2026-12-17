@@ -19,4 +19,4 @@
 - [ ] Optional retro chiptune SFX toggle (`--sound`) for `--play` mode
 - [ ] Extra bosses for Underwater & Space biomes
 - [ ] Selectable hero palettes / hats in `--play` mode
-- [ ] Publish public GitHub repo (`cgranier/omarchy-platformer-screensaver`) and tag `v1.0.0`
+- [x] Publish public GitHub repo (`cgranier/omarchy-platformer-screensaver`) and tag `v1.0.0`
