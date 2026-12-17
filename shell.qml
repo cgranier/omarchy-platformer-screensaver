@@ -23,6 +23,8 @@ ShellRoot {
   }
 
   property bool ready: false
+  property bool grabActive: false
+  property bool focusPulseOff: false
   property bool dismissArmed: false
   property bool playerJoined: false
   property var savedScores: ({})
@@ -76,16 +78,39 @@ ShellRoot {
     scoreWriter.running = true
   }
 
+  // Defer mapping slightly so WlrLayershell properties are committed first.
   Timer {
     running: true
-    interval: 20
+    interval: 40
     repeat: false
     onTriggered: root.ready = true
   }
 
+  // Re-prime Hyprland keyboard grab after ~260ms so launching from Omarchy Menu
+  // (whose own Overlay fades out over ~200ms) never steals focus back to a window underneath.
   Timer {
     running: true
-    interval: 300
+    interval: 260
+    repeat: false
+    onTriggered: {
+      root.focusPulseOff = true
+      reprimeEnd.start()
+    }
+  }
+
+  Timer {
+    id: reprimeEnd
+    interval: 35
+    repeat: false
+    onTriggered: {
+      root.focusPulseOff = false
+      root.grabActive = true
+    }
+  }
+
+  Timer {
+    running: true
+    interval: 350
     repeat: false
     onTriggered: root.dismissArmed = true
   }
@@ -96,7 +121,7 @@ ShellRoot {
   }
 
   function handleKeyPress(event) {
-    // Esc / Q always exits immediately in both screensaver & drop-in play modes
+    // Esc / Q always exits immediately
     if (event.key === Qt.Key_Escape || (root.playerJoined && event.key === Qt.Key_Q)) {
       Qt.quit()
       event.accepted = true
@@ -168,27 +193,39 @@ ShellRoot {
 
       screen: modelData
       visible: root.ready
+      focusable: ownsKeyboard
       color: theme.darkerBackground
       anchors { top: true; bottom: true; left: true; right: true }
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: (root.ready && ownsKeyboard)
+      WlrLayershell.keyboardFocus: (ownsKeyboard && !root.focusPulseOff)
         ? WlrKeyboardFocus.Exclusive
         : WlrKeyboardFocus.None
       WlrLayershell.namespace: "omarchy-platformer-screensaver"
 
-      onBackingWindowVisibleChanged: {
-        if (backingWindowVisible && ownsKeyboard) {
-          Qt.callLater(function() { inputCatcher.forceActiveFocus() })
-          focusRetryTimer.restart()
-        }
+      // Explicit Hyprland focus grab guarantees keyboard events route here
+      // even when launched from the Omarchy Menu overlay.
+      HyprlandFocusGrab {
+        id: focusGrab
+        active: root.grabActive && win.ownsKeyboard && win.visible
+        windows: [win]
+        onActiveChanged: if (active) Qt.callLater(function() { inputCatcher.forceActiveFocus() })
       }
 
+      function acquireFocus() {
+        if (!win.ownsKeyboard || !win.visible) return
+        Qt.callLater(function() { inputCatcher.forceActiveFocus() })
+      }
+
+      onVisibleChanged: acquireFocus()
+      onBackingWindowVisibleChanged: acquireFocus()
+      onOwnsKeyboardChanged: acquireFocus()
+
       Timer {
-        id: focusRetryTimer
-        interval: 80
-        repeat: false
-        onTriggered: if (win.ownsKeyboard) inputCatcher.forceActiveFocus()
+        running: win.visible && win.ownsKeyboard && !inputCatcher.activeFocus
+        interval: 120
+        repeat: true
+        onTriggered: inputCatcher.forceActiveFocus()
       }
 
       Connections {
@@ -235,7 +272,15 @@ ShellRoot {
         property real anchorX: 0
         property real anchorY: 0
 
-        onPressed: if (!root.playerJoined) root.requestDismiss()
+        onEntered: if (win.ownsKeyboard) inputCatcher.forceActiveFocus()
+
+        onPressed: {
+          if (root.playerJoined) {
+            inputCatcher.forceActiveFocus()
+          } else {
+            root.requestDismiss()
+          }
+        }
         onWheel: if (!root.playerJoined) root.requestDismiss()
 
         onPositionChanged: function(mouse) {
