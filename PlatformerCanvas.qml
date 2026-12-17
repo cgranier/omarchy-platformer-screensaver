@@ -31,6 +31,7 @@ Canvas {
   })
 
   property int paletteRevision: 0
+  property string themeName: ""
   property bool manualMode: false
   property int initialStage: 0
   property bool randomMode: false
@@ -79,6 +80,18 @@ Canvas {
     requestPaint()
   }
 
+  function triggerDropIn() {
+    if (!gameState) return
+    Game.triggerDropIn(gameState)
+    requestPaint()
+  }
+
+  function setThemeName(name, announce) {
+    if (!gameState) return
+    Game.setThemeName(gameState, name, !!announce)
+    requestPaint()
+  }
+
   function applySavedScores(obj) {
     if (!gameState || !obj) return
     Game.loadSavedScores(gameState, obj)
@@ -87,10 +100,12 @@ Canvas {
   Component.onCompleted: {
     gameState = Game.createGame(manualMode, initialStage, randomMode, initialSeed)
     if (savedScores) Game.loadSavedScores(gameState, savedScores)
+    if (themeName) Game.setThemeName(gameState, themeName, false)
     requestPaint()
   }
 
   onPaletteRevisionChanged: requestPaint()
+  onThemeNameChanged: if (gameState && themeName) Game.setThemeName(gameState, themeName, true)
   onSavedScoresChanged: applySavedScores(savedScores)
 
   FrameAnimation {

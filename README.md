@@ -1,8 +1,12 @@
 # Omarchy Platformer Screensaver
 
-A native Wayland layer-shell screensaver **and playable retro pixel-art arcade platformer** built for [Omarchy](https://omarchy.org/) using Quickshell and QtQuick Canvas.
+A native Wayland layer-shell screensaver **and drop-in playable retro pixel-art platformer** built for [Omarchy](https://omarchy.org/) using Quickshell and QtQuick Canvas.
 
-Watch an autonomous speedrunner race across architectural platforms shaped like the **Omarchy O-Maze emblem** and **`omarchy` wordmark**—stomping bugs, dodging ticking clocks, fighting a clockwork boss, and outrunning Time to symbolize how fast Omarchy installs—or jump in with `--play` and beat your own install speedrun times!
+![Live Theme-Morphing Gameplay Demo](docs/screenshots/demo.gif)
+
+Watch an autonomous speedrunner race across architectural platforms shaped like the **Omarchy O-Maze emblem** and **`omarchy` wordmark**—stomping Linux bugs (`FIXED: segfault`, `FIXED: nvidia-dkms`, `NO MORE X11!`), collecting Arch packages (`+hyprland`, `+neovim`, `+omarchy`), fighting a clockwork boss, and outrunning Time to symbolize how fast Omarchy installs.
+
+**Drop-In Arcade Cabinet Mode:** Walk up while the screensaver is running and press **`Space`** (or **`Enter`**) to flash **`PLAYER 1 JOINED!`** and seamlessly take control right where the AI left off (`Esc` or moving the mouse exits normally!).
 
 Every pixel—sky, clouds, bricks, sprites, HUD, and effects—automatically adapts live to your active Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`), supporting dark, light, and monochrome themes.
 
@@ -39,9 +43,11 @@ Every pixel—sky, clouds, bricks, sprites, HUD, and effects—automatically ada
   6. **`1-6 ZERO-G ORBIT`** — Low-gravity outer space asteroids with streaking Meteor Clocks and pulsing Laser Satellites.
   7. **`1-7 ROOT CAVERN`** — Crystal caverns with glowing floor crystals, wobbling ceiling stalactite traps, minecart lifts, and sawblades.
   8. **`RND #SEED`** — Deterministic seeded procedural level generator (`--random`, `--seed <N>`, or press **`G`** anytime in play mode) across all 7 biomes!
-- **Full Theme Adaptation**: Live-loads your active Omarchy `colors.toml` (dark, light, and monochrome themes) with hot-reload support.
-- **Multi-Monitor Native Overlay**: Uses Quickshell `wlr-layer-shell` (`WlrLayer.Overlay`) across every monitor, starting each display on a distinct stage and dismissing cleanly on any key press, click, scroll, or mouse movement.
-- **Playable Arcade Mode (`--play`)**: Variable jump height, coyote time, jump buffering, double jump / underwater swimming, turbo dash (smashes bugs!), combo stomps, and persistent per-stage fastest times saved to `~/.local/state/omarchy-platformer-screensaver/scores.json`.
+- **Game Feel & Juice**: Celeste-inspired coyote time, jump buffering, apex hang time, variable jump height, double jump / underwater swimming, turbo dash, squash & stretch, crunchy hitstop freeze frames, impact flash & shockwaves, and **`OVERCLOCKED!`** combo fever mode.
+- **Drop-In Arcade Mode**: Press **`Space`** or **`Enter`** directly during the idle screensaver to flash **`PLAYER 1 JOINED!`** and play right where the AI left off—or press **`Tab`** to hand controls back to Auto-AI.
+- **Live Theme Adaptation**: Reads your active Omarchy `colors.toml` & `theme.name` live (dark, light, and monochrome themes) with hot-reload support and a `--demo-themes` showcase mode.
+- **Multi-Monitor Native Overlay**: Uses Quickshell `wlr-layer-shell` (`WlrLayer.Overlay`) across every monitor, starting each display on a distinct stage and dismissing cleanly on mouse move, click, scroll, or `Esc`.
+- **Persistent Speedrun Records**: Fastest `INSTALL` time per stage is saved to `~/.local/state/omarchy-platformer-screensaver/scores.json`.
 
 ---
 
@@ -71,16 +77,21 @@ Every pixel—sky, clouds, bricks, sprites, HUD, and effects—automatically ada
 - Omarchy (Arch Linux + Hyprland)
 - `quickshell` and `qt6-declarative` (already installed on Omarchy)
 
-### User Install (Recommended)
+### One-Line Install (Quickest)
+
+```bash
+# Install launcher & "Omarchy Platformer" app entry:
+curl -fsSL https://raw.githubusercontent.com/cgranier/omarchy-platformer-screensaver/main/install.sh | bash
+
+# Install AND wire up as your default Omarchy screensaver:
+curl -fsSL https://raw.githubusercontent.com/cgranier/omarchy-platformer-screensaver/main/install.sh | bash -s -- --set-default
+```
+
+### From Git Clone
 
 ```bash
 git clone https://github.com/cgranier/omarchy-platformer-screensaver.git
 cd omarchy-platformer-screensaver
-
-# Install launcher & app entry only:
-./install.sh
-
-# Or install AND wire up as your default Omarchy screensaver:
 ./install.sh --set-default
 ```
 
@@ -115,6 +126,9 @@ omarchy-platformer-screensaver --windowed --seed 4242
 
 # Preview in a 1280x720 window with any installed Omarchy theme
 omarchy-platformer-screensaver --windowed --theme catppuccin-latte
+
+# Live theme-morphing showcase mode (cycles themes every 2.8s!)
+omarchy-platformer-screensaver --windowed --demo-themes
 ```
 
 *(You can also run `./launch.sh` directly from the repository checkout.)*

@@ -1,7 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+
+REPO_URL="https://github.com/cgranier/omarchy-platformer-screensaver.git"
+TMP_CLONE=""
+cleanup() { [[ -n "$TMP_CLONE" && -d "$TMP_CLONE" ]] && rm -rf "$TMP_CLONE"; }
+trap cleanup EXIT
+
+# Support one-line `curl -fsSL .../install.sh | bash` installs seamlessly!
+if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/shell.qml" ]]; then
+  echo "Fetching omarchy-platformer-screensaver from GitHub..."
+  TMP_CLONE="$(mktemp -d)"
+  git clone --depth 1 "$REPO_URL" "$TMP_CLONE"
+  SCRIPT_DIR="$TMP_CLONE"
+fi
+
 INSTALL_DIR="$HOME/.local/share/omarchy-platformer-screensaver"
 OVERRIDE_BIN_DIR="$INSTALL_DIR/override-bin"
 BIN_DIR="$HOME/.local/bin"

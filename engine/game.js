@@ -5,18 +5,52 @@
 
 var GRAVITY = 820;
 var RUN_SPEED = 132;
-var DASH_SPEED = 212;
+var DASH_SPEED = 216;
 var JUMP_VEL = -305;
-var DOUBLE_JUMP_VEL = -275;
+var DOUBLE_JUMP_VEL = -278;
 var SWIM_KICK_VEL = -195;
-var SPRING_VEL = -415;
-var STOMP_VEL = -265;
+var SPRING_VEL = -418;
+var STOMP_VEL = -268;
+
+var BUG_POPUPS = [
+  "FIXED: segfault",
+  "FIXED: nvidia-dkms",
+  "PATCHED: wayland",
+  "NO MORE X11!",
+  "FIXED: race cond",
+  "PATCHED: glibc",
+  "FIXED: nil ptr",
+  "FIXED: OOM",
+  "FIXED: systemd"
+];
+
+var SLIME_POPUPS = [
+  "MEM FREED!",
+  "0 LEAKS!",
+  "FREE(PTR)!",
+  "HEAP CLEAN!"
+];
+
+var PKG_POPUPS = [
+  "+hyprland",
+  "+neovim",
+  "+omarchy",
+  "+ghostty",
+  "+quickshell",
+  "+foot",
+  "+btop",
+  "+lazygit",
+  "+fzf",
+  "+starship",
+  "+ripgrep"
+];
 
 function createGame(manualMode, initialStage, randomMode, initialSeed) {
   var isRnd = !!randomMode || (typeof initialStage === "number" && initialStage < 0);
   var startStage = isRnd ? -1 : ((typeof initialStage === "number" && initialStage >= 0) ? (initialStage % Level.STAGE_COUNT) : 0);
   var state = {
     manualMode: !!manualMode,
+    showAttractHint: !manualMode,
     randomMode: isRnd,
     stageIndex: startStage,
     randomSeed: initialSeed || (Math.floor(Math.random() * 89999) + 10000),
@@ -24,10 +58,22 @@ function createGame(manualMode, initialStage, randomMode, initialSeed) {
     time: 0,
     runTime: 0,
     introTimer: 0,
+    themeName: "",
+    themeToastTimer: 0,
+    dropInBannerTimer: 0,
+    hitstopTimer: 0,
+    impactFlashTimer: 0,
+    impactFlashColor: "brightFg",
+    feverStreak: 0,
+    feverTimer: 0,
+    overclocked: false,
+    bugPopupIdx: 0,
+    slimePopupIdx: 0,
+    pkgPopupIdx: 0,
     bestTimes: {},
     newRecordFlag: false,
-    newRecordEvent: null,  // consumed by QML host to persist scores.json
-    phase: "running",      // "running" | "victory" | "transition"
+    newRecordEvent: null,
+    phase: "running",
     phaseTimer: 0,
     nextStageIndex: 0,
     fadeAlpha: 0,
@@ -53,6 +99,7 @@ function createGame(manualMode, initialStage, randomMode, initialSeed) {
     hero: null,
     chaser: null,
     particles: [],
+    shockwaves: [],
     popups: [],
     afterimages: [],
     stars: [],
@@ -70,6 +117,22 @@ function loadSavedScores(state, scoresObj) {
   for (var k in scoresObj) {
     var v = Number(scoresObj[k]);
     if (isFinite(v) && v > 0) state.bestTimes[k] = v;
+  }
+}
+
+function setThemeName(state, name, announce) {
+  if (!state) return;
+  var clean = String(name || "").replace(/^\s+|\s+$/g, "").replace(/[-_]+/g, " ").toUpperCase();
+  if (!clean) return;
+  var changed = state.themeName !== "" && state.themeName !== clean;
+  state.themeName = clean;
+  if (announce && changed) {
+    state.themeToastTimer = 1.85;
+    state.impactFlashTimer = Math.max(state.impactFlashTimer, 0.045);
+    state.impactFlashColor = "accent";
+    if (state.hero) {
+      spawnShockwave(state, state.hero.x + state.hero.w * 0.5, state.hero.y + state.hero.h * 0.5, 42, "accent");
+    }
   }
 }
 
@@ -114,6 +177,11 @@ function loadStage(state, stageIndex, runIndex, seedOverride) {
   state.level = Level.buildStage(state.stageIndex, runIndex, seed);
   state.runTime = 0;
   state.introTimer = 2.0;
+  state.hitstopTimer = 0;
+  state.impactFlashTimer = 0;
+  state.feverStreak = 0;
+  state.feverTimer = 0;
+  state.overclocked = false;
   state.newRecordFlag = false;
   state.phase = "running";
   state.phaseTimer = 0;
@@ -123,6 +191,7 @@ function loadStage(state, stageIndex, runIndex, seedOverride) {
   state.totalPkgs = state.level.gems.length;
   state.litLetters = {};
   state.particles = [];
+  state.shockwaves = [];
   state.popups = [];
   state.afterimages = [];
   state.cameraX = 0;
@@ -134,6 +203,8 @@ function loadStage(state, stageIndex, runIndex, seedOverride) {
     h: 24,
     vx: state.manualMode ? 0 : RUN_SPEED,
     vy: 0,
+    scaleX: 1.0,
+    scaleY: 1.0,
     facing: 1,
     onGround: false,
     coyoteTime: 0,
@@ -176,14 +247,43 @@ function restartStage(state) {
   loadStage(state, state.stageIndex, state.runIndex, state.randomSeed);
 }
 
-function toggleManualMode(state) {
-  state.manualMode = !state.manualMode;
+// Seamless Arcade Cabinet Drop-In! Takes over right where the AI left off.
+function triggerDropIn(state) {
+  if (!state) return;
+  if (state.manualMode) return;
+  state.manualMode = true;
   state.input.left = false;
   state.input.right = false;
   state.input.jumpHeld = false;
   state.input.jumpBuffer = 0;
   state.input.dashPressed = false;
-  spawnPopup(state, state.hero.x + 11, state.hero.y - 10, state.manualMode ? "PLAYER MODE!" : "AUTO-AI MODE", "cyan");
+  state.dropInBannerTimer = 1.65;
+  state.hitstopTimer = Math.max(state.hitstopTimer, 0.055);
+  state.impactFlashTimer = Math.max(state.impactFlashTimer, 0.06);
+  state.impactFlashColor = "cyan";
+  if (state.hero) {
+    state.hero.invulnTimer = Math.max(state.hero.invulnTimer, 1.0);
+    state.hero.scaleX = 0.78;
+    state.hero.scaleY = 1.28;
+    spawnBurst(state, state.hero.x + 11, state.hero.y + 12, "cyan", 18);
+    spawnShockwave(state, state.hero.x + 11, state.hero.y + 12, 48, "cyan");
+    spawnPopup(state, state.hero.x + 11, state.hero.y - 12, "PLAYER 1!", "cyan");
+  }
+  triggerShake(state, 3.5, 0.18);
+}
+
+function toggleManualMode(state) {
+  if (!state.manualMode) {
+    triggerDropIn(state);
+    return;
+  }
+  state.manualMode = false;
+  state.input.left = false;
+  state.input.right = false;
+  state.input.jumpHeld = false;
+  state.input.jumpBuffer = 0;
+  state.input.dashPressed = false;
+  spawnPopup(state, state.hero.x + 11, state.hero.y - 10, "AUTO-AI MODE", "accent");
 }
 
 function setInput(state, name, active) {
@@ -200,6 +300,27 @@ function setInput(state, name, active) {
   } else {
     state.input[name] = active;
   }
+}
+
+function addFever(state, amount) {
+  state.feverStreak += amount;
+  state.feverTimer = 3.0;
+  if (!state.overclocked && state.feverStreak >= 5) {
+    state.overclocked = true;
+    state.impactFlashTimer = Math.max(state.impactFlashTimer, 0.055);
+    state.impactFlashColor = "green";
+    if (state.hero) {
+      spawnShockwave(state, state.hero.x + 11, state.hero.y + 12, 46, "green");
+      spawnBurst(state, state.hero.x + 11, state.hero.y + 12, "green", 16);
+      spawnPopup(state, state.hero.x + 11, state.hero.y - 14, "OVERCLOCKED!", "green");
+    }
+  }
+}
+
+function spawnShockwave(state, x, y, maxR, colorKey) {
+  state.shockwaves.push({
+    x: x, y: y, r: 4, maxR: maxR || 34, life: 0.28, maxLife: 0.28, colorKey: colorKey || "cyan"
+  });
 }
 
 function spawnBurst(state, x, y, colorKey, count) {
@@ -237,7 +358,7 @@ function spawnDust(state, x, y, count) {
 
 function spawnPopup(state, x, y, text, colorKey) {
   state.popups.push({
-    x: x, y: y, vy: -28, text: text, colorKey: colorKey, life: 1.0, maxLife: 1.0
+    x: x, y: y, vy: -28, text: text, colorKey: colorKey, life: 1.05, maxLife: 1.05
   });
 }
 
@@ -256,7 +377,6 @@ function computeAiControls(state, dt) {
   var heroFootY = h.y + h.h;
   var heroCenterX = h.x + h.w * 0.5;
 
-  // --- BOSS ARENA AI (Stage 4: defeats Chrono-Beetle!) ---
   if (lvl.hasBoss && lvl.boss && lvl.boss.alive && h.x >= lvl.boss.arenaStartX - 10) {
     var b = lvl.boss;
     var bossCx = b.x + b.w * 0.5;
@@ -280,17 +400,12 @@ function computeAiControls(state, dt) {
   }
   var wp = h.waypointIdx < lvl.waypoints.length ? lvl.waypoints[h.waypointIdx] : null;
 
-  // Underwater buoyancy kick so AI swims smoothly over the rooftops!
-  if (lvl.swimMode && h.y > 146 && h.vy > 22) {
-    ctrl.wantJump = true;
-  }
+  if (lvl.swimMode && h.y > 146 && h.vy > 22) ctrl.wantJump = true;
 
-  // Speed-dash when the giant chasing clock looms close
   if (lvl.hasChaser && h.x - state.chaser.x < 165 && h.dashCooldown <= 0 && h.dashTimer <= 0) {
     ctrl.wantDash = true;
   }
 
-  // Evade clock-hand pendulums
   for (var pIdx = 0; pIdx < lvl.pendulums.length; pIdx++) {
     var pen = lvl.pendulums[pIdx];
     var pdx = pen.cx - heroCenterX;
@@ -299,7 +414,6 @@ function computeAiControls(state, dt) {
     }
   }
 
-  // Dash past dropping stalactites!
   for (var si = 0; si < lvl.stalactites.length; si++) {
     var st = lvl.stalactites[si];
     if (st.state === "shake" || st.state === "fall") {
@@ -308,7 +422,6 @@ function computeAiControls(state, dt) {
     }
   }
 
-  // React to enemies ahead
   for (var i = 0; i < lvl.enemies.length; i++) {
     var e = lvl.enemies[i];
     if (!e.alive) continue;
@@ -336,13 +449,11 @@ function computeAiControls(state, dt) {
     }
   }
 
-  // Waypoint jumps
   if (wp && h.onGround) {
     var distWp = wp.x - heroCenterX;
     if (wp.action === "jump" && distWp > -10 && distWp < 28) ctrl.wantJump = true;
   }
 
-  // Ledge-edge leap across gaps
   if (h.onGround && heroFootY < Level.GROUND_Y - 10) {
     var lookAheadX = heroCenterX + 14;
     var stillSupported = false;
@@ -365,12 +476,10 @@ function computeAiControls(state, dt) {
     if (!stillSupported && h.x < lvl.finishX - 45) ctrl.wantJump = true;
   }
 
-  // Mid-air double-jump if dropping low on floating-letter stages
   if (!h.onGround && !lvl.swimMode && h.vy > 70 && h.airJumpsLeft > 0 && h.y > 142 && (lvl.stageIndex === 2 || lvl.stageIndex === 5)) {
     ctrl.wantJump = true;
   }
 
-  // Climb back onto platforms if on ground floor
   if (h.onGround && heroFootY >= Level.GROUND_Y - 4 && h.x > 130 && h.x < lvl.finishX - 60) {
     for (var k = 0; k < lvl.platforms.length; k++) {
       var pf = lvl.platforms[k];
@@ -402,6 +511,20 @@ function stepGame(state, rawDt) {
   var dt = Math.min(rawDt, 0.05);
   state.time += dt;
   if (state.introTimer > 0) state.introTimer = Math.max(0, state.introTimer - dt);
+  if (state.themeToastTimer > 0) state.themeToastTimer = Math.max(0, state.themeToastTimer - dt);
+  if (state.dropInBannerTimer > 0) state.dropInBannerTimer = Math.max(0, state.dropInBannerTimer - dt);
+  if (state.impactFlashTimer > 0) state.impactFlashTimer = Math.max(0, state.impactFlashTimer - dt);
+  if (state.shakeTime > 0) state.shakeTime = Math.max(0, state.shakeTime - dt);
+
+  updateShockwaves(state, dt);
+
+  // Hitstop (freeze frames on big stomps & boss hits!): keep particles/shake alive
+  // while freezing gameplay motion for punchy arcade impact!
+  if (state.hitstopTimer > 0) {
+    state.hitstopTimer = Math.max(0, state.hitstopTimer - dt);
+    updateParticlesAndPopups(state, dt * 0.35);
+    return;
+  }
 
   for (var c = 0; c < state.clouds.length; c++) {
     state.clouds[c].x -= state.clouds[c].speed * dt;
@@ -412,10 +535,9 @@ function stepGame(state, rawDt) {
     if (state.bubbles[b].y < 28) state.bubbles[b].y = Level.GROUND_Y - 4;
   }
 
-  if (state.shakeTime > 0) state.shakeTime = Math.max(0, state.shakeTime - dt);
   updateParticlesAndPopups(state, dt);
 
-  // Fade transition into next stage!
+  // Fade transition into next stage
   if (state.phase === "transition") {
     state.phaseTimer += dt;
     if (state.phaseTimer < 0.42) {
@@ -442,12 +564,16 @@ function stepGame(state, rawDt) {
   if (state.phase === "victory") {
     state.phaseTimer += dt;
     var hv = state.hero;
+    hv.scaleX += (1.0 - hv.scaleX) * Math.min(1, 14 * dt);
+    hv.scaleY += (1.0 - hv.scaleY) * Math.min(1, 14 * dt);
     var podY = state.level.finishPodiumY;
     hv.vy += GRAVITY * state.level.gravityScale * dt;
     hv.y += hv.vy * dt;
     if (hv.y + hv.h >= podY) {
       hv.y = podY - hv.h;
       hv.vy = -170 * Math.sqrt(state.level.gravityScale);
+      hv.scaleX = 1.24;
+      hv.scaleY = 0.78;
       hv.onGround = true;
       if (Math.random() < 0.72) {
         spawnBurst(state, state.level.finishX + (Math.random() - 0.5) * 65, podY - 75 + Math.random() * 45,
@@ -457,15 +583,10 @@ function stepGame(state, rawDt) {
     if (state.phaseTimer > 2.8) {
       state.phase = "transition";
       state.phaseTimer = 0;
-      if (state.randomMode) {
-        state.nextStageIndex = -1; // endless procedural mode!
-      } else if (state.stageIndex === Level.STAGE_COUNT - 1) {
-        state.nextStageIndex = -1; // bonus random stage after Stage 7!
-      } else if (state.stageIndex < 0) {
-        state.nextStageIndex = 0;  // loop back to 1-1 after bonus random stage!
-      } else {
-        state.nextStageIndex = state.stageIndex + 1;
-      }
+      if (state.randomMode) state.nextStageIndex = -1;
+      else if (state.stageIndex === Level.STAGE_COUNT - 1) state.nextStageIndex = -1;
+      else if (state.stageIndex < 0) state.nextStageIndex = 0;
+      else state.nextStageIndex = state.stageIndex + 1;
     }
     return;
   }
@@ -476,6 +597,19 @@ function stepGame(state, rawDt) {
   state.runTime += dt;
   var h = state.hero;
   var lvl = state.level;
+
+  // Fever / Overclocked decay
+  if (state.feverTimer > 0) {
+    state.feverTimer = Math.max(0, state.feverTimer - dt);
+    if (state.feverTimer <= 0) {
+      state.feverStreak = 0;
+      state.overclocked = false;
+    }
+  }
+
+  // Spring squash & stretch smoothly back to 1.0
+  h.scaleX += (1.0 - h.scaleX) * Math.min(1, 14 * dt);
+  h.scaleY += (1.0 - h.scaleY) * Math.min(1, 14 * dt);
 
   if (h.invulnTimer > 0) h.invulnTimer = Math.max(0, h.invulnTimer - dt);
   if (h.jumpCooldown > 0) h.jumpCooldown = Math.max(0, h.jumpCooldown - dt);
@@ -514,11 +648,15 @@ function stepGame(state, rawDt) {
     h.dashCooldown = 0.85;
     h.vx = (moveDir !== 0 ? moveDir : h.facing) * DASH_SPEED;
     h.vy = Math.min(h.vy, 0) * 0.25;
+    h.scaleX = 1.34;
+    h.scaleY = 0.74;
     spawnBurst(state, h.x + h.w * 0.5, h.y + h.h * 0.5, "cyan", 8);
+    spawnShockwave(state, h.x + h.w * 0.5, h.y + h.h * 0.5, 22, "cyan");
     spawnPopup(state, h.x + 8, h.y - 8, "DASH!", "cyan");
   }
 
-  var baseSpeed = lvl.swimMode ? RUN_SPEED * 0.92 : RUN_SPEED;
+  var feverMult = state.overclocked ? 1.15 : 1.0;
+  var baseSpeed = (lvl.swimMode ? RUN_SPEED * 0.92 : RUN_SPEED) * feverMult;
   var targetSpeed = (h.dashTimer > 0 ? DASH_SPEED : baseSpeed) * (moveDir !== 0 ? moveDir : (h.dashTimer > 0 ? h.facing : 0));
   var accel = h.onGround ? 16 : (lvl.swimMode ? 8 : 10);
   h.vx += (targetSpeed - h.vx) * Math.min(1, accel * dt);
@@ -532,12 +670,13 @@ function stepGame(state, rawDt) {
     h.coyoteTime = Math.max(0, h.coyoteTime - dt);
   }
 
-  // Biome-adapted Jump / Swim / Double-Jump!
   if (wantJump && h.jumpCooldown <= 0) {
     if (lvl.swimMode) {
       h.vy = SWIM_KICK_VEL;
       h.onGround = false;
       h.jumpCooldown = 0.18;
+      h.scaleX = 0.82;
+      h.scaleY = 1.22;
       state.input.jumpBuffer = 0;
       spawnBurst(state, h.x + h.w * 0.5, h.y + h.h, "cyan", 5);
     } else if (h.coyoteTime > 0) {
@@ -545,14 +684,19 @@ function stepGame(state, rawDt) {
       h.onGround = false;
       h.coyoteTime = 0;
       h.jumpCooldown = 0.14;
+      h.scaleX = 0.76;
+      h.scaleY = 1.28;
       state.input.jumpBuffer = 0;
       spawnDust(state, h.x + h.w * 0.5, h.y + h.h, 5);
     } else if (h.airJumpsLeft > 0) {
       h.vy = DOUBLE_JUMP_VEL * (lvl.gravityScale < 0.7 ? 0.84 : 1.0);
       h.airJumpsLeft--;
       h.jumpCooldown = 0.16;
+      h.scaleX = 0.78;
+      h.scaleY = 1.24;
       state.input.jumpBuffer = 0;
       spawnBurst(state, h.x + h.w * 0.5, h.y + h.h, "cyan", 8);
+      spawnShockwave(state, h.x + h.w * 0.5, h.y + h.h, 18, "cyan");
     }
   }
 
@@ -561,7 +705,6 @@ function stepGame(state, rawDt) {
     if (!lvl.swimMode && h.vy < -110) h.vy *= 0.52;
   }
 
-  // Underwater rising bubble geysers gently lift the hero!
   for (var bs = 0; bs < lvl.bubbleStreams.length; bs++) {
     var stream = lvl.bubbleStreams[bs];
     if (h.x + h.w > stream.x && h.x < stream.x + stream.w && h.y > 54) {
@@ -569,14 +712,15 @@ function stepGame(state, rawDt) {
     }
   }
 
+  // Celeste-style Apex Hang Time: softer gravity right near the peak of a jump!
+  var apexScale = (!h.onGround && !lvl.swimMode && Math.abs(h.vy) < 42) ? 0.58 : 1.0;
   var prevBottom = h.y + h.h;
-  var effGrav = GRAVITY * lvl.gravityScale * (h.dashTimer > 0 ? 0.28 : 1.0);
+  var effGrav = GRAVITY * lvl.gravityScale * apexScale * (h.dashTimer > 0 ? 0.28 : 1.0);
   var maxFall = lvl.swimMode ? 170 : (lvl.gravityScale < 0.7 ? 290 : 490);
   h.vy = Math.min(maxFall, h.vy + effGrav * dt);
   h.x += h.vx * dt;
   h.y += h.vy * dt;
 
-  // Ceiling clamp (prevents swimming/floating above HUD)
   if (h.y < 28) { h.y = 28; if (h.vy < 0) h.vy = 0; }
   if (h.x < 10) h.x = 10;
   var maxHeroX = lvl.worldWidth - h.w - 10;
@@ -594,7 +738,11 @@ function stepGame(state, rawDt) {
           h.y = pl.y - h.h;
           h.vy = 0;
           h.onGround = true;
-          if (!wasOnGround) spawnDust(state, h.x + h.w * 0.5, pl.y, 4);
+          if (!wasOnGround) {
+            h.scaleX = 1.28;
+            h.scaleY = 0.74;
+            spawnDust(state, h.x + h.w * 0.5, pl.y, 4);
+          }
           break;
         }
       }
@@ -608,7 +756,11 @@ function stepGame(state, rawDt) {
             h.x += (mvp.x - mvp.prevX);
             h.vy = 0;
             h.onGround = true;
-            if (!wasOnGround) spawnDust(state, h.x + h.w * 0.5, mvp.y, 4);
+            if (!wasOnGround) {
+              h.scaleX = 1.26;
+              h.scaleY = 0.76;
+              spawnDust(state, h.x + h.w * 0.5, mvp.y, 4);
+            }
             break;
           }
         }
@@ -622,12 +774,15 @@ function stepGame(state, rawDt) {
   }
 
   if (h.onGround && Math.abs(h.vx) > 20) {
-    h.animTimer += dt * (h.dashTimer > 0 ? 16 : 10);
+    h.animTimer += dt * (h.dashTimer > 0 || state.overclocked ? 15 : 10);
     if (Math.random() < 0.16) spawnDust(state, h.x + 4, h.y + h.h, 1);
   }
-  if (h.dashTimer > 0 || h.vy < -320) {
-    if (Math.floor(state.time * 42) % 2 === 0) {
-      state.afterimages.push({ x: h.x, y: h.y, facing: h.facing, life: 0.22, maxLife: 0.22 });
+  if (h.dashTimer > 0 || h.vy < -320 || state.overclocked) {
+    if (Math.floor(state.time * (state.overclocked ? 24 : 42)) % 2 === 0) {
+      state.afterimages.push({
+        x: h.x, y: h.y, facing: h.facing, life: 0.22, maxLife: 0.22,
+        tint: state.overclocked ? "green" : "cyan"
+      });
     }
   }
 
@@ -640,8 +795,11 @@ function stepGame(state, rawDt) {
         h.vy = SPRING_VEL * (lvl.gravityScale < 0.7 ? 0.78 : 1.0);
         h.onGround = false;
         h.airJumpsLeft = 1;
+        h.scaleX = 0.72;
+        h.scaleY = 1.34;
         sp.cooldown = 0.35;
         spawnBurst(state, sp.x + sp.w * 0.5, sp.y, "cyan", 8);
+        spawnShockwave(state, sp.x + sp.w * 0.5, sp.y, 24, "cyan");
         spawnPopup(state, sp.x + 6, sp.y - 10, "BOOST!", "cyan");
       }
     }
@@ -656,12 +814,14 @@ function stepGame(state, rawDt) {
       h.dashTimer = 0.55;
       h.vx = DASH_SPEED;
       h.facing = 1;
+      h.scaleX = 1.35;
+      h.scaleY = 0.72;
       spawnBurst(state, pad.x + pad.w * 0.5, pad.y, "cyan", 10);
       spawnPopup(state, pad.x + 12, pad.y - 10, "TURBO>>>", "cyan");
     }
   }
 
-  // Gems
+  // Collectible package gems (with real Arch/Omarchy package popups!)
   for (var g = 0; g < lvl.gems.length; g++) {
     var gem = lvl.gems[g];
     if (gem.collected) continue;
@@ -669,12 +829,16 @@ function stepGame(state, rawDt) {
     if (rectsOverlap(h.x, h.y, h.w, h.h, gem.x - 6, gy - 6, 14, 14)) {
       gem.collected = true;
       state.pkgsCollected++;
+      addFever(state, 1);
       spawnBurst(state, gem.x, gy, "green", 7);
-      if (state.pkgsCollected % 4 === 0) spawnPopup(state, gem.x, gy - 6, "+PKG", "green");
+      if (state.pkgsCollected % 3 === 1) {
+        var pkgText = PKG_POPUPS[state.pkgPopupIdx % PKG_POPUPS.length];
+        state.pkgPopupIdx++;
+        spawnPopup(state, gem.x, gy - 8, pkgText, "green");
+      }
     }
   }
 
-  // Light up OMARCHY letters
   for (var li = 0; li < lvl.letters.length; li++) {
     var lt = lvl.letters[li];
     var lk = lt.ch.toLowerCase();
@@ -689,7 +853,6 @@ function stepGame(state, rawDt) {
   updateEnemies(state, dt);
   if (lvl.hasBoss && lvl.boss) updateBoss(state, dt);
 
-  // Giant Pursuing Clock ("TIME")
   if (lvl.hasChaser) {
     var ch = state.chaser;
     ch.angle += dt * 4.4;
@@ -711,6 +874,7 @@ function stepGame(state, rawDt) {
         h.dashTimer = 0.65;
         h.vy = -190;
         ch.x -= 48;
+        state.hitstopTimer = 0.045;
         triggerShake(state, 4, 0.22);
         spawnBurst(state, h.x, h.y + 12, "yellow", 12);
         spawnPopup(state, h.x + 6, h.y - 10, "BEAT TIME!", "yellow");
@@ -718,7 +882,6 @@ function stepGame(state, rawDt) {
     }
   }
 
-  // Finish flag check
   var finishUnlocked = !lvl.hasBoss || !lvl.boss || !lvl.boss.alive;
   if (finishUnlocked && h.x + h.w >= lvl.finishX) {
     state.phase = "victory";
@@ -726,19 +889,22 @@ function stepGame(state, rawDt) {
     var scoreKey = lvl.stageIndex < 0 ? ("RND-" + lvl.randomSeed) : lvl.code;
     var best = state.bestTimes[scoreKey];
     if (!best || state.runTime < best) {
-      state.bestTimes[scoreKey] = Math.round(state.runTime * 100) / 100;
+      state.bestTimes[scoreKey] = state.runTime;
       state.newRecordFlag = true;
-      state.newRecordEvent = { code: scoreKey, time: state.bestTimes[scoreKey] };
+      state.newRecordEvent = { code: scoreKey, time: Math.round(state.runTime * 100) / 100 };
     }
     var allL = ["o", "m", "a", "r", "c", "h", "y"];
     for (var L = 0; L < allL.length; L++) state.litLetters[allL[L]] = true;
-    triggerShake(state, 4, 0.26);
-    spawnBurst(state, lvl.finishX, lvl.finishPodiumY - 45, "green", 26);
-    spawnBurst(state, lvl.finishX, lvl.finishPodiumY - 65, "accent", 20);
-    spawnPopup(state, lvl.finishX - 24, lvl.finishPodiumY - 76, state.newRecordFlag ? "NEW RECORD!" : "STAGE CLEAR!", "green");
+    state.hitstopTimer = 0.07;
+    state.impactFlashTimer = 0.07;
+    state.impactFlashColor = "green";
+    triggerShake(state, 4.5, 0.28);
+    spawnShockwave(state, lvl.finishX, lvl.finishPodiumY - 45, 64, "green");
+    spawnBurst(state, lvl.finishX, lvl.finishPodiumY - 45, "green", 28);
+    spawnBurst(state, lvl.finishX, lvl.finishPodiumY - 65, "accent", 22);
+    spawnPopup(state, lvl.finishX - 24, lvl.finishPodiumY - 76, state.newRecordFlag ? "NEW RECORD!" : "INSTALLED!", "green");
   }
 
-  // Camera tracking
   var desiredCam = h.x - state.viewW * 0.36;
   if (lvl.hasBoss && lvl.boss && lvl.boss.alive && h.x >= lvl.boss.arenaStartX - 30) {
     desiredCam = Math.max(desiredCam, lvl.boss.arenaStartX - 24);
@@ -760,10 +926,7 @@ function updateStalactites(state, dt) {
       }
     } else if (st.state === "shake") {
       st.timer -= dt;
-      if (st.timer <= 0) {
-        st.state = "fall";
-        st.vy = 20;
-      }
+      if (st.timer <= 0) { st.state = "fall"; st.vy = 20; }
     } else if (st.state === "fall") {
       st.vy = Math.min(340, st.vy + 680 * dt);
       st.y += st.vy * dt;
@@ -779,11 +942,7 @@ function updateStalactites(state, dt) {
       }
     } else if (st.state === "respawn") {
       st.timer -= dt;
-      if (st.timer <= 0) {
-        st.y = st.baseY;
-        st.vy = 0;
-        st.state = "hang";
-      }
+      if (st.timer <= 0) { st.y = st.baseY; st.vy = 0; st.state = "hang"; }
     }
   }
 }
@@ -811,8 +970,13 @@ function hurtHero(state, label) {
   h.invulnTimer = 1.15;
   h.vy = -185;
   h.dashTimer = 0.35;
+  h.scaleX = 1.32;
+  h.scaleY = 0.72;
   state.comboCount = 0;
-  triggerShake(state, 3.5, 0.2);
+  state.feverStreak = 0;
+  state.overclocked = false;
+  state.hitstopTimer = Math.max(state.hitstopTimer, 0.045);
+  triggerShake(state, 4, 0.22);
   spawnBurst(state, h.x + h.w * 0.5, h.y + h.h * 0.5, "red", 12);
   spawnPopup(state, h.x, h.y - 8, label || "HOTFIX!", "red");
 }
@@ -834,19 +998,11 @@ function updateEnemies(state, dt) {
       e.y = e.baseY + Math.sin(state.time * e.freq + e.phase) * e.amp;
       e.x = e.baseX + Math.cos(state.time * 1.5 + e.phase) * (e.kind === "jelly" ? 10 : 8);
     } else if (e.kind === "anchor") {
-      // Periodic plunge & slow winch cycle
       var cyc = (state.time * 1.15 + e.phase) % 4.0;
-      if (cyc < 1.2) {
-        e.y = e.topY;
-      } else if (cyc < 1.65) {
-        var tDrop = (cyc - 1.2) / 0.45;
-        e.y = e.topY + (e.dropY - e.topY) * (tDrop * tDrop);
-      } else if (cyc < 2.25) {
-        e.y = e.dropY;
-      } else {
-        var tUp = (cyc - 2.25) / 1.75;
-        e.y = e.dropY - (e.dropY - e.topY) * tUp;
-      }
+      if (cyc < 1.2) e.y = e.topY;
+      else if (cyc < 1.65) { var tDrop = (cyc - 1.2) / 0.45; e.y = e.topY + (e.dropY - e.topY) * (tDrop * tDrop); }
+      else if (cyc < 2.25) e.y = e.dropY;
+      else { var tUp = (cyc - 2.25) / 1.75; e.y = e.dropY - (e.dropY - e.topY) * tUp; }
     } else if (e.kind === "meteor") {
       e.x += e.vx * dt;
       e.y = e.baseY + Math.sin(state.time * 4 + e.minX) * 6;
@@ -914,37 +1070,62 @@ function updateEnemies(state, dt) {
       }
     }
 
-    // Hero vs Enemy collision
     if (rectsOverlap(h.x + 3, h.y + 2, h.w - 6, h.h - 2, e.x + 2, e.y + 2, e.w - 4, e.h - 4)) {
       var isStomp = (h.vy > 15) && ((h.y + h.h) < (e.y + e.h * 0.72));
       var stompable = (e.kind === "bug" || e.kind === "glitch" || e.kind === "slime" || e.kind === "swooper" || e.kind === "jelly");
       var isDashSmash = h.dashTimer > 0 && stompable;
 
       if (e.kind === "saw" || e.kind === "anchor" || e.kind === "meteor" || e.kind === "sat") {
-        if (h.invulnTimer <= 0) hurtHero(state, e.kind === "saw" ? "PANIC!" : (e.kind === "anchor" ? "SUNK!" : "IMPACT!"));
+        if (h.invulnTimer <= 0) hurtHero(state, e.kind === "saw" ? "KERNEL PANIC!" : (e.kind === "anchor" ? "SUNK!" : "IMPACT!"));
       } else if ((isStomp || isDashSmash) && stompable) {
         e.alive = false;
         state.bugsSquashed++;
         state.comboCount++;
+        addFever(state, 2);
         if (isStomp) {
           h.vy = STOMP_VEL * (state.level.gravityScale < 0.7 ? 0.75 : 1.0);
           h.onGround = false;
           h.airJumpsLeft = 1;
+          h.scaleX = 1.32;
+          h.scaleY = 0.70;
         }
-        triggerShake(state, 3, 0.16);
+        // Crunchy hitstop + shockwave + impact flash on combos!
+        state.hitstopTimer = Math.max(state.hitstopTimer, state.comboCount >= 2 ? 0.068 : 0.044);
+        if (state.comboCount >= 2) {
+          state.impactFlashTimer = Math.max(state.impactFlashTimer, 0.05);
+          state.impactFlashColor = "brightFg";
+        }
+        triggerShake(state, state.comboCount >= 2 ? 4.2 : 3.0, 0.16);
         var burstCol = e.kind === "slime" ? "green" : (e.kind === "glitch" || e.kind === "jelly" ? "magenta" : (e.kind === "swooper" ? "yellow" : "red"));
-        var msg = state.comboCount >= 2 ? (state.comboCount + "x COMBO!") :
-                  (e.kind === "slime" ? "MEM FREED!" : (e.kind === "jelly" ? "DE-GLITCHED!" : (e.kind === "glitch" ? "PATCHED!" : (e.kind === "swooper" ? "TIMEOUT!" : "BUG FIXED!"))));
-        spawnBurst(state, e.x + e.w * 0.5, e.y + e.h * 0.5, burstCol, 14);
-        spawnPopup(state, e.x, e.y - 6, msg, "green");
+        var msg;
+        if (state.comboCount >= 2) {
+          msg = state.comboCount + "x COMBO!";
+        } else if (e.kind === "slime") {
+          msg = SLIME_POPUPS[state.slimePopupIdx % SLIME_POPUPS.length];
+          state.slimePopupIdx++;
+        } else if (e.kind === "jelly") {
+          msg = "DE-GLITCHED!";
+        } else if (e.kind === "swooper") {
+          msg = "TIMEOUT FIXED!";
+        } else {
+          msg = BUG_POPUPS[state.bugPopupIdx % BUG_POPUPS.length];
+          state.bugPopupIdx++;
+        }
+        spawnShockwave(state, e.x + e.w * 0.5, e.y + e.h * 0.5, state.comboCount >= 2 ? 36 : 26, burstCol);
+        spawnBurst(state, e.x + e.w * 0.5, e.y + e.h * 0.5, burstCol, 15);
+        spawnPopup(state, e.x + e.w * 0.5, e.y - 6, msg, "green");
       } else if (isStomp && e.kind === "clock") {
-        h.vy = STOMP_VEL * 1.1;
+        h.vy = STOMP_VEL * 1.12;
         h.onGround = false;
         h.airJumpsLeft = 1;
         h.dashTimer = 0.4;
-        triggerShake(state, 2.5, 0.12);
+        h.scaleX = 1.30;
+        h.scaleY = 0.72;
+        state.hitstopTimer = Math.max(state.hitstopTimer, 0.04);
+        triggerShake(state, 2.8, 0.14);
+        spawnShockwave(state, e.x + e.w * 0.5, e.y, 26, "yellow");
         spawnBurst(state, e.x + e.w * 0.5, e.y, "yellow", 10);
-        spawnPopup(state, e.x - 4, e.y - 8, "SNOOZED!", "yellow");
+        spawnPopup(state, e.x + 8, e.y - 8, "SNOOZED!", "yellow");
       } else if (h.invulnTimer <= 0) {
         hurtHero(state, e.kind === "clock" || e.kind === "swooper" ? "TICK!" : "HOTFIX!");
       }
@@ -981,25 +1162,48 @@ function updateBoss(state, dt) {
     if (isStomp && b.hurtTimer <= 0) {
       b.hp--;
       b.hurtTimer = 0.95;
-      h.vy = STOMP_VEL * 1.15;
+      h.vy = STOMP_VEL * 1.18;
       h.onGround = false;
       h.airJumpsLeft = 1;
-      triggerShake(state, 5, 0.26);
-      spawnBurst(state, b.x + b.w * 0.5, b.y + 8, "yellow", 18);
+      h.scaleX = 1.38;
+      h.scaleY = 0.66;
+      addFever(state, 3);
 
+      // Dramatic Boss Hitstop + Impact Flash + Shockwave!
       if (b.hp <= 0) {
         b.alive = false;
         state.bugsSquashed += 5;
-        triggerShake(state, 7, 0.4);
-        spawnBurst(state, b.x + b.w * 0.5, b.y + b.h * 0.5, "red", 28);
-        spawnBurst(state, b.x + b.w * 0.5, b.y + b.h * 0.5, "green", 24);
-        spawnPopup(state, b.x + 12, b.y - 10, "CHRONO-BUG FIXED!", "green");
+        state.hitstopTimer = 0.14;
+        state.impactFlashTimer = 0.095;
+        state.impactFlashColor = "brightFg";
+        triggerShake(state, 7.5, 0.42);
+        spawnShockwave(state, b.x + b.w * 0.5, b.y + b.h * 0.5, 86, "green");
+        spawnShockwave(state, b.x + b.w * 0.5, b.y + b.h * 0.5, 58, "yellow");
+        spawnBurst(state, b.x + b.w * 0.5, b.y + b.h * 0.5, "red", 30);
+        spawnBurst(state, b.x + b.w * 0.5, b.y + b.h * 0.5, "green", 26);
+        spawnPopup(state, b.x + 18, b.y - 10, "CHRONO-BUG FIXED!", "green");
       } else {
-        spawnPopup(state, b.x + 16, b.y - 8, "HIT! (" + b.hp + " LEFT)", "yellow");
+        state.hitstopTimer = 0.095;
+        state.impactFlashTimer = 0.065;
+        state.impactFlashColor = "yellow";
+        triggerShake(state, 5.5, 0.28);
+        spawnShockwave(state, b.x + b.w * 0.5, b.y + 8, 52, "yellow");
+        spawnBurst(state, b.x + b.w * 0.5, b.y + 8, "yellow", 20);
+        spawnPopup(state, b.x + 18, b.y - 8, "CRIT! (" + b.hp + " LEFT)", "yellow");
       }
     } else if (h.invulnTimer <= 0 && b.hurtTimer <= 0) {
       hurtHero(state, "CRUSHED!");
     }
+  }
+}
+
+function updateShockwaves(state, dt) {
+  for (var i = state.shockwaves.length - 1; i >= 0; i--) {
+    var sw = state.shockwaves[i];
+    sw.life -= dt;
+    if (sw.life <= 0) { state.shockwaves.splice(i, 1); continue; }
+    var p = 1 - (sw.life / sw.maxLife);
+    sw.r = 4 + (sw.maxR - 4) * (1 - (1 - p) * (1 - p));
   }
 }
 
@@ -1053,7 +1257,7 @@ function formatClock(sec) {
 }
 
 // =============================================================================
-// RENDERER (Theme-Adaptive Retro Pixel Art across all 7 Biomes + Random!)
+// RENDERER
 // =============================================================================
 function renderGame(ctx, width, height, state, pal) {
   if (width <= 0 || height <= 0) return;
@@ -1066,7 +1270,6 @@ function renderGame(ctx, width, height, state, pal) {
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
-  // Sky backdrop gradient
   var skyGrad = ctx.createLinearGradient(0, 0, 0, height);
   skyGrad.addColorStop(0, pal.darkerBg);
   skyGrad.addColorStop(0.75, pal.bg);
@@ -1101,9 +1304,18 @@ function renderGame(ctx, width, height, state, pal) {
   if (state.level.hasBoss && state.level.boss) drawBoss(ctx, state, pal);
   drawHero(ctx, state, pal);
   if (state.level.hasChaser) drawChaserClock(ctx, state, pal);
+  drawShockwaves(ctx, state, pal);
   drawParticlesAndPopups(ctx, state, pal);
 
   ctx.restore();
+
+  // Impact Flash Frame (stylized anime/arcade crunch flash on big hits!)
+  if (state.impactFlashTimer > 0) {
+    ctx.globalAlpha = Math.min(0.32, state.impactFlashTimer * 4.5);
+    ctx.fillStyle = paletteByKey(pal, state.impactFlashColor);
+    ctx.fillRect(0, 24, viewW, Level.WORLD_HEIGHT - 24);
+    ctx.globalAlpha = 1;
+  }
 
   drawHud(ctx, state, pal, viewW);
   if (state.level.hasBoss && state.level.boss && state.level.boss.alive && state.hero.x >= state.level.boss.arenaStartX - 60) {
@@ -1112,14 +1324,21 @@ function renderGame(ctx, width, height, state, pal) {
   if (state.introTimer > 0 && state.phase === "running") {
     drawStageIntroCard(ctx, state, pal, viewW);
   }
+  if (state.themeToastTimer > 0 && state.phase === "running") {
+    drawThemeToast(ctx, state, pal, viewW);
+  }
+  if (state.dropInBannerTimer > 0) {
+    drawDropInBanner(ctx, state, pal, viewW);
+  }
   if (state.manualMode) {
     drawPlayHintBar(ctx, pal, viewW);
+  } else if (state.showAttractHint) {
+    drawAttractHintBar(ctx, state, pal, viewW);
   }
   if (state.phase === "victory") {
     drawVictoryBanner(ctx, state, pal, viewW);
   }
 
-  // Subtle retro scanlines
   ctx.fillStyle = pal.isLight ? "rgba(0,0,0,0.022)" : "rgba(0,0,0,0.075)";
   for (var sl = 0; sl < Level.WORLD_HEIGHT; sl += 4) ctx.fillRect(0, sl, viewW, 1);
 
@@ -1136,7 +1355,6 @@ function renderGame(ctx, width, height, state, pal) {
 function drawBackdrop(ctx, state, pal, viewW) {
   var style = state.level.backdropStyle;
 
-  // Stars (dark themes everywhere, and ALWAYS in Space!)
   if (!pal.isLight || style === "space") {
     for (var i = 0; i < state.stars.length; i++) {
       var st = state.stars[i];
@@ -1149,7 +1367,6 @@ function drawBackdrop(ctx, state, pal, viewW) {
     ctx.globalAlpha = 1;
   }
 
-  // Clouds (skip underwater, space, cavern)
   if (style !== "underwater" && style !== "space" && style !== "cavern") {
     ctx.globalAlpha = pal.isLight ? 0.75 : (style === "skyislands" ? 0.24 : 0.15);
     ctx.fillStyle = pal.isLight ? "#ffffff" : pal.muted;
@@ -1227,7 +1444,6 @@ function drawBackdrop(ctx, state, pal, viewW) {
     }
     ctx.globalAlpha = 1;
   } else if (style === "underwater") {
-    // Ocean cyan tint + shimmering caustic light shafts + drifting bubbles!
     ctx.fillStyle = pal.cyan;
     ctx.globalAlpha = pal.isLight ? 0.12 : 0.10;
     ctx.fillRect(0, 24, viewW, Level.GROUND_Y - 24);
@@ -1236,21 +1452,15 @@ function drawBackdrop(ctx, state, pal, viewW) {
       ctx.globalAlpha = 0.07 + 0.04 * Math.sin(state.time * 1.8 + ray);
       ctx.fillStyle = pal.brightCyan;
       ctx.beginPath();
-      ctx.moveTo(rx, 24);
-      ctx.lineTo(rx + 28, 24);
-      ctx.lineTo(rx + 64, Level.GROUND_Y);
-      ctx.lineTo(rx + 18, Level.GROUND_Y);
-      ctx.closePath();
-      ctx.fill();
+      ctx.moveTo(rx, 24); ctx.lineTo(rx + 28, 24); ctx.lineTo(rx + 64, Level.GROUND_Y); ctx.lineTo(rx + 18, Level.GROUND_Y);
+      ctx.closePath(); ctx.fill();
     }
-    // Animated wave ribbon under the HUD
     ctx.fillStyle = pal.brightCyan;
     ctx.globalAlpha = 0.35;
     for (var wx = 0; wx < viewW; wx += 12) {
       var wy = 26 + Math.round(Math.sin(state.time * 3 + wx * 0.08) * 2);
       ctx.fillRect(wx, wy, 10, 3);
     }
-    // Floating ambient bubbles
     ctx.strokeStyle = pal.brightCyan;
     ctx.lineWidth = 1;
     ctx.globalAlpha = 0.45;
@@ -1261,7 +1471,6 @@ function drawBackdrop(ctx, state, pal, viewW) {
     }
     ctx.globalAlpha = 1;
   } else if (style === "space") {
-    // Glowing ringed pixel planet + distant nebula ribbon
     var px = Math.round(viewW * 0.72 - (state.cameraX * 0.05) % 90);
     var py = 74;
     ctx.fillStyle = pal.magenta;
@@ -1280,7 +1489,6 @@ function drawBackdrop(ctx, state, pal, viewW) {
     ctx.restore();
     ctx.globalAlpha = 1;
   } else if (style === "cavern") {
-    // Jagged subterranean cave ceiling & distant stone pillars!
     ctx.fillStyle = pal.darkerBg;
     ctx.globalAlpha = 0.92;
     ctx.fillRect(0, 24, viewW, 12);
@@ -1322,9 +1530,7 @@ function drawBubbleStreams(ctx, state, pal) {
 function drawCrystals(ctx, state, pal) {
   var crs = state.level.crystals;
   if (!crs || crs.length === 0) return;
-  for (var i = 0; i < crs.length; i++) {
-    Sprites.drawSprite(ctx, Sprites.CRYSTAL_1, crs[i].x, crs[i].y, 2, pal, false);
-  }
+  for (var i = 0; i < crs.length; i++) Sprites.drawSprite(ctx, Sprites.CRYSTAL_1, crs[i].x, crs[i].y, 2, pal, false);
 }
 
 function drawStalactites(ctx, state, pal) {
@@ -1334,12 +1540,9 @@ function drawStalactites(ctx, state, pal) {
     var st = sts[i];
     if (st.state === "respawn") continue;
     var jx = st.state === "shake" ? Math.round(Math.sin(state.time * 55) * 2) : 0;
-    var x = Math.round(st.x + jx);
-    var y = Math.round(st.y);
+    var x = Math.round(st.x + jx), y = Math.round(st.y);
     ctx.fillStyle = st.state === "shake" || st.state === "fall" ? pal.brightRed : pal.muted;
-    ctx.fillRect(x, y, 12, 8);
-    ctx.fillRect(x + 2, y + 8, 8, 8);
-    ctx.fillRect(x + 4, y + 16, 4, 8);
+    ctx.fillRect(x, y, 12, 8); ctx.fillRect(x + 2, y + 8, 8, 8); ctx.fillRect(x + 4, y + 16, 4, 8);
   }
 }
 
@@ -1483,9 +1686,7 @@ function drawSpringsAndBoosts(ctx, state, pal) {
   }
   var pads = state.level.boostPads;
   var bf = Math.floor(state.time * 8) % 2;
-  for (var b = 0; b < pads.length; b++) {
-    Sprites.drawSprite(ctx, bf === 0 ? Sprites.BOOST_PAD_1 : Sprites.BOOST_PAD_2, pads[b].x, pads[b].y, 2, pal, false);
-  }
+  for (var b = 0; b < pads.length; b++) Sprites.drawSprite(ctx, bf === 0 ? Sprites.BOOST_PAD_1 : Sprites.BOOST_PAD_2, pads[b].x, pads[b].y, 2, pal, false);
 }
 
 function drawPendulums(ctx, state, pal) {
@@ -1532,7 +1733,6 @@ function drawEnemies(ctx, state, pal) {
     } else if (e.kind === "jelly") {
       Sprites.drawSprite(ctx, f === 0 ? Sprites.JELLY_1 : Sprites.JELLY_2, e.x, e.y, 2, pal, false);
     } else if (e.kind === "anchor") {
-      // Draw chain from water surface down to anchor clock
       ctx.fillStyle = pal.muted;
       for (var cy = 24; cy < e.y; cy += 6) ctx.fillRect(Math.round(e.x + 11), cy, 2, 4);
       Sprites.drawSprite(ctx, Sprites.ANCHOR_CLOCK, e.x, e.y, 2, pal, false);
@@ -1587,10 +1787,21 @@ function drawHero(ctx, state, pal) {
   var h = state.hero;
   for (var a = 0; a < state.afterimages.length; a++) {
     var ai = state.afterimages[a];
-    ctx.globalAlpha = (ai.life / ai.maxLife) * 0.35;
+    ctx.globalAlpha = (ai.life / ai.maxLife) * 0.36;
     Sprites.drawSprite(ctx, Sprites.HERO_DASH, ai.x - 1, ai.y, 2, pal, ai.facing < 0);
   }
   ctx.globalAlpha = 1;
+
+  // Overclocked aura ring around the hero!
+  if (state.overclocked) {
+    ctx.strokeStyle = (Math.floor(state.time * 16) % 2 === 0) ? pal.brightGreen : pal.brightCyan;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.arc(h.x + h.w * 0.5, h.y + h.h * 0.5, 16 + Math.sin(state.time * 14) * 2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
 
   if (h.invulnTimer > 0 && Math.floor(state.time * 18) % 2 === 0) ctx.globalAlpha = 0.45;
   var sprite;
@@ -1601,7 +1812,28 @@ function drawHero(ctx, state, pal) {
     var f = Math.floor(h.animTimer) % 3;
     sprite = f === 0 ? Sprites.HERO_RUN_1 : (f === 1 ? Sprites.HERO_RUN_2 : Sprites.HERO_RUN_3);
   }
-  Sprites.drawSprite(ctx, sprite, h.x - 1, h.y, 2, pal, h.facing < 0);
+
+  // Foot-anchored Squash & Stretch!
+  var footX = Math.round(h.x + h.w * 0.5);
+  var footY = Math.round(h.y + h.h);
+  ctx.save();
+  ctx.translate(footX, footY);
+  ctx.scale(h.scaleX, h.scaleY);
+  Sprites.drawSprite(ctx, sprite, -12, -24, 2, pal, h.facing < 0);
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+function drawShockwaves(ctx, state, pal) {
+  for (var i = 0; i < state.shockwaves.length; i++) {
+    var sw = state.shockwaves[i];
+    ctx.globalAlpha = Math.max(0, Math.min(1, sw.life / sw.maxLife));
+    ctx.strokeStyle = paletteByKey(pal, sw.colorKey);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(Math.round(sw.x), Math.round(sw.y), Math.round(sw.r), 0, Math.PI * 2);
+    ctx.stroke();
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -1683,8 +1915,8 @@ function drawHud(ctx, state, pal, viewW) {
   ctx.fillRect(0, 0, viewW, 24);
   ctx.globalAlpha = 1;
 
-  ctx.fillStyle = pal.accent;
-  ctx.globalAlpha = 0.45;
+  ctx.fillStyle = state.overclocked ? pal.brightGreen : pal.accent;
+  ctx.globalAlpha = state.overclocked ? 0.75 : 0.45;
   ctx.fillRect(0, 23, viewW, 1);
   ctx.globalAlpha = 1;
 
@@ -1699,12 +1931,23 @@ function drawHud(ctx, state, pal, viewW) {
     ctx.fillText(word[i].toUpperCase(), 54 + i * 10, 15);
   }
 
-  var centerX = Math.round(viewW * 0.54);
+  var centerX = Math.round(viewW * 0.50);
   ctx.textAlign = "center";
   ctx.fillStyle = pal.brightRed;
   ctx.fillText("BUGS: " + state.bugsSquashed, centerX - 42, 15);
   ctx.fillStyle = pal.brightGreen;
-  ctx.fillText("PKGS: " + state.pkgsCollected + "/" + state.totalPkgs, centerX + 42, 15);
+  ctx.fillText("PKGS: " + state.pkgsCollected + "/" + state.totalPkgs, centerX + 40, 15);
+
+  // Overclocked badge OR active Omarchy theme badge!
+  if (state.overclocked) {
+    ctx.fillStyle = (Math.floor(state.time * 10) % 2 === 0) ? pal.brightGreen : pal.brightCyan;
+    ctx.fillText("OVERCLOCKED!", centerX + 126, 15);
+  } else if (state.themeName && viewW >= 460) {
+    ctx.font = "bold 7px monospace";
+    ctx.fillStyle = pal.muted;
+    ctx.fillText(state.themeName, centerX + 122, 14);
+    ctx.font = "bold 9px monospace";
+  }
 
   ctx.textAlign = "right";
   ctx.fillStyle = state.phase === "victory" ? pal.brightGreen : pal.brightYellow;
@@ -1714,9 +1957,8 @@ function drawHud(ctx, state, pal, viewW) {
 
 function drawStageIntroCard(ctx, state, pal, viewW) {
   var alpha = Math.min(1, state.introTimer * 1.4);
-  var bw = 224, bh = 36;
-  var bx = Math.round((viewW - bw) * 0.5);
-  var by = 34;
+  var bw = 228, bh = 36;
+  var bx = Math.round((viewW - bw) * 0.5), by = 34;
 
   ctx.globalAlpha = alpha * 0.88;
   ctx.fillStyle = pal.darkerBg;
@@ -1733,6 +1975,47 @@ function drawStageIntroCard(ctx, state, pal, viewW) {
   ctx.font = "bold 7px monospace";
   ctx.fillStyle = pal.accent;
   ctx.fillText(state.level.subtitle || "OMARCHY INSTALL RUN", bx + bw * 0.5, by + 27);
+  ctx.textAlign = "left";
+  ctx.globalAlpha = 1;
+}
+
+function drawThemeToast(ctx, state, pal, viewW) {
+  var alpha = Math.min(1, state.themeToastTimer * 1.5);
+  var bw = 176, bh = 22;
+  var bx = Math.round((viewW - bw) * 0.5), by = 76;
+  ctx.globalAlpha = alpha * 0.9;
+  ctx.fillStyle = pal.darkerBg;
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = pal.accent;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(bx + 0.75, by + 0.75, bw - 1.5, bh - 1.5);
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = "center";
+  ctx.font = "bold 9px monospace";
+  ctx.fillStyle = pal.accent;
+  ctx.fillText("THEME: " + state.themeName, bx + bw * 0.5, by + 14);
+  ctx.textAlign = "left";
+  ctx.globalAlpha = 1;
+}
+
+function drawDropInBanner(ctx, state, pal, viewW) {
+  var alpha = Math.min(1, state.dropInBannerTimer * 1.6);
+  var bw = 224, bh = 38;
+  var bx = Math.round((viewW - bw) * 0.5), by = 52;
+  ctx.globalAlpha = alpha * 0.92;
+  ctx.fillStyle = pal.darkerBg;
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = pal.brightCyan;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = "center";
+  ctx.font = "bold 11px monospace";
+  ctx.fillStyle = pal.brightCyan;
+  ctx.fillText("PLAYER 1 JOINED!", bx + bw * 0.5, by + 17);
+  ctx.font = "bold 7px monospace";
+  ctx.fillStyle = pal.brightFg;
+  ctx.fillText("A/D MOVE • SPACE JUMP • SHIFT DASH • ESC EXIT", bx + bw * 0.5, by + 30);
   ctx.textAlign = "left";
   ctx.globalAlpha = 1;
 }
@@ -1758,6 +2041,17 @@ function drawBossHealthBar(ctx, state, pal, viewW) {
     ctx.fillRect(bx + 2 + i * (segW + 2), by + 9, segW, 5);
   }
   ctx.textAlign = "left";
+}
+
+function drawAttractHintBar(ctx, state, pal, viewW) {
+  var pulse = 0.42 + 0.25 * Math.sin(state.time * 3.2);
+  ctx.globalAlpha = pulse;
+  ctx.font = "bold 7px monospace";
+  ctx.textAlign = "center";
+  ctx.fillStyle = pal.fg;
+  ctx.fillText("PRESS SPACE TO PLAY  •  MOVE MOUSE OR ESC TO EXIT", viewW * 0.5, Level.WORLD_HEIGHT - 5);
+  ctx.textAlign = "left";
+  ctx.globalAlpha = 1;
 }
 
 function drawPlayHintBar(ctx, pal, viewW) {
@@ -1786,8 +2080,7 @@ function drawVictoryBanner(ctx, state, pal, viewW) {
   ctx.textAlign = "center";
   ctx.font = "bold 11px monospace";
   ctx.fillStyle = pal.brightGreen;
-  var headline = state.level.code + " " + state.level.name + " CLEAR!";
-  ctx.fillText(headline, bx + bw * 0.5, by + 20);
+  ctx.fillText(state.level.code + " " + state.level.name + " CLEAR!", bx + bw * 0.5, by + 20);
 
   ctx.font = "bold 9px monospace";
   ctx.fillStyle = pal.brightFg;

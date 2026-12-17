@@ -4,8 +4,8 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 
-// Fullscreen native Wayland layer-shell screensaver across all monitors.
-// Launches via: quickshell -n -p /path/to/omarchy-platformer-screensaver/shell.qml
+// Fullscreen native Wayland layer-shell screensaver across all monitors
+// with Drop-In Arcade Cabinet Mode: press Space or Enter mid-run to take over!
 ShellRoot {
   id: root
 
@@ -24,7 +24,16 @@ ShellRoot {
 
   property bool ready: false
   property bool dismissArmed: false
+  property bool playerJoined: false
   property var savedScores: ({})
+
+  signal dropInRequested()
+  signal keyInput(string name, bool active)
+  signal jumpStageRequested(int idx)
+  signal nextStageRequested()
+  signal randomStageRequested()
+  signal restartStageRequested()
+  signal toggleAiRequested()
 
   readonly property string focusMonitorName: {
     if (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name) {
@@ -67,8 +76,6 @@ ShellRoot {
     scoreWriter.running = true
   }
 
-  // Defer mapping by one tick so WlrLayershell.layer and WlrLayershell.keyboardFocus
-  // are committed before the surface maps on Hyprland (matching Omarchy's own overlays).
   Timer {
     running: true
     interval: 20
@@ -86,6 +93,66 @@ ShellRoot {
   function requestDismiss() {
     if (!root.dismissArmed) return
     Qt.quit()
+  }
+
+  function handleKeyPress(event) {
+    // Esc / Q always exits immediately in both screensaver & drop-in play modes
+    if (event.key === Qt.Key_Escape || (root.playerJoined && event.key === Qt.Key_Q)) {
+      Qt.quit()
+      event.accepted = true
+      return
+    }
+
+    // Drop-In Arcade Takeover: pressing Space or Enter while watching the
+    // screensaver lets Player 1 seamlessly take control right where the AI is!
+    if (!root.playerJoined) {
+      if (!root.dismissArmed) {
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        root.playerJoined = true
+        root.dropInRequested()
+        event.accepted = true
+        return
+      }
+      root.requestDismiss()
+      event.accepted = true
+      return
+    }
+
+    // Active Player 1 controls
+    if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
+      root.keyInput("left", true)
+    } else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) {
+      root.keyInput("right", true)
+    } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Up || event.key === Qt.Key_W) {
+      if (!event.isAutoRepeat) root.keyInput("jump", true)
+    } else if (event.key === Qt.Key_Shift || event.key === Qt.Key_K || event.key === Qt.Key_X) {
+      if (!event.isAutoRepeat) root.keyInput("dash", true)
+    } else if (event.key === Qt.Key_R) {
+      root.restartStageRequested()
+    } else if (event.key === Qt.Key_N) {
+      root.nextStageRequested()
+    } else if (event.key === Qt.Key_G) {
+      root.randomStageRequested()
+    } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+      root.playerJoined = false
+      root.toggleAiRequested()
+    } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_7) {
+      root.jumpStageRequested(event.key - Qt.Key_1)
+    }
+    event.accepted = true
+  }
+
+  function handleKeyRelease(event) {
+    if (!root.playerJoined) return
+    if (event.key === Qt.Key_Left || event.key === Qt.Key_A) root.keyInput("left", false)
+    if (event.key === Qt.Key_Right || event.key === Qt.Key_D) root.keyInput("right", false)
+    if (event.key === Qt.Key_Space || event.key === Qt.Key_Up || event.key === Qt.Key_W) {
+      if (!event.isAutoRepeat) root.keyInput("jump", false)
+    }
+    event.accepted = true
   }
 
   Variants {
@@ -124,11 +191,23 @@ ShellRoot {
         onTriggered: if (win.ownsKeyboard) inputCatcher.forceActiveFocus()
       }
 
+      Connections {
+        target: root
+        function onDropInRequested() { gameCanvas.triggerDropIn() }
+        function onKeyInput(name, active) { gameCanvas.setInput(name, active) }
+        function onJumpStageRequested(idx) { gameCanvas.jumpToStage(idx) }
+        function onNextStageRequested() { gameCanvas.nextStage() }
+        function onRandomStageRequested() { gameCanvas.generateRandom(0) }
+        function onRestartStageRequested() { gameCanvas.restartStage() }
+        function onToggleAiRequested() { gameCanvas.toggleManualMode() }
+      }
+
       PlatformerCanvas {
         id: gameCanvas
         anchors.fill: parent
         themePalette: theme.toPaletteObject()
         paletteRevision: theme.revision
+        themeName: theme.themeName
         manualMode: false
         randomMode: root.randomMode
         initialSeed: root.initialSeed > 0 ? (root.initialSeed + win.screenIdx) : 0
@@ -143,26 +222,24 @@ ShellRoot {
         focus: true
         Keys.priority: Keys.BeforeItem
 
-        Keys.onPressed: function(event) {
-          root.requestDismiss()
-          event.accepted = true
-        }
+        Keys.onPressed: function(event) { root.handleKeyPress(event) }
+        Keys.onReleased: function(event) { root.handleKeyRelease(event) }
       }
 
       MouseArea {
         anchors.fill: parent
         hoverEnabled: true
-        cursorShape: Qt.BlankCursor
+        cursorShape: root.playerJoined ? Qt.ArrowCursor : Qt.BlankCursor
 
         property bool hasAnchor: false
         property real anchorX: 0
         property real anchorY: 0
 
-        onPressed: root.requestDismiss()
-        onWheel: root.requestDismiss()
+        onPressed: if (!root.playerJoined) root.requestDismiss()
+        onWheel: if (!root.playerJoined) root.requestDismiss()
 
         onPositionChanged: function(mouse) {
-          if (!root.dismissArmed) return
+          if (root.playerJoined || !root.dismissArmed) return
           if (!hasAnchor) {
             hasAnchor = true
             anchorX = mouse.x

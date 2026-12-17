@@ -26,6 +26,7 @@ force=false
 windowed=false
 play_mode=false
 random_mode=false
+demo_themes=false
 theme_name=""
 stage_num=""
 seed_num=""
@@ -45,6 +46,7 @@ Options:
                           5=Deep Kernel (Underwater), 6=Zero-G Orbit (Space), 7=Root Cavern
   --random              Start in procedural endless random stage mode
   --seed <N>            Generate a deterministic procedural stage for seed N
+  --demo-themes         Cycle live through Omarchy themes every 2.8s (great for demos!)
   --theme <name|path>   Test with a specific Omarchy theme (e.g. catppuccin-latte, gruvbox)
   -h, --help            Show this help
 EOF
@@ -63,6 +65,9 @@ while (($# > 0)); do
       ;;
     --random)
       random_mode=true
+      ;;
+    --demo-themes)
+      demo_themes=true
       ;;
     --stage)
       shift
@@ -114,13 +119,17 @@ if [[ -n "$theme_name" ]]; then
 fi
 
 scores_file="$HOME/.local/state/omarchy-platformer-screensaver/scores.json"
+theme_name_file="$HOME/.local/state/omarchy/current/theme.name"
 
-if [[ "$windowed" == "true" || "$play_mode" == "true" ]]; then
+if [[ "$windowed" == "true" || "$play_mode" == "true" || "$demo_themes" == "true" ]]; then
   export QML_XHR_ALLOW_FILE_READ=1
   export QML_DISABLE_DISK_CACHE=1
-  qml_args=("$APP_DIR/WindowPreview.qml" "--" "--theme-file" "$theme_file" "--scores-file" "$scores_file")
+  qml_args=("$APP_DIR/WindowPreview.qml" "--" "--theme-file" "$theme_file" "--theme-name-file" "$theme_name_file" "--scores-file" "$scores_file")
   if [[ "$play_mode" == "true" ]]; then
     qml_args+=("--play")
+  fi
+  if [[ "$demo_themes" == "true" ]]; then
+    qml_args+=("--demo-themes")
   fi
   if [[ "$windowed" == "false" ]]; then
     qml_args+=("--fullscreen")

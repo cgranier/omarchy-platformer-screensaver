@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Window
 
 // Native Wayland fullscreen / windowed arcade host (launched via qml6) for
-// playable mode, stage jumping (1-7 + G random), and live theme hot-swapping!
+// playable mode, Drop-In Player 1 takeover, live theme hot-swapping, and --demo-themes!
 Window {
   id: previewWin
   width: 1280
@@ -14,9 +14,14 @@ Window {
   property bool playMode: false
   property bool fullScreenMode: false
   property bool randomMode: false
+  property bool demoThemes: false
+  property int demoThemeIdx: 0
+  property var demoThemeList: ["tokyo-night", "catppuccin-latte", "gruvbox", "everforest", "ethereal", "flexoki-light"]
   property int startStage: 0
   property int startSeed: 0
   property string watchedThemePath: ""
+  property string themeNamePath: ""
+  property string currentThemeName: ""
   property string lastThemeRaw: ""
   property int paletteRevision: 0
   property var savedScores: ({})
@@ -118,13 +123,27 @@ Window {
     paletteRevision += 1
   }
 
-  function loadThemeFile(path) {
+  function loadThemeFile(path, explicitName) {
     if (!path) return
     var xhr = new XMLHttpRequest()
     xhr.open("GET", "file://" + path)
     xhr.onreadystatechange = function() {
       if (xhr.readyState === XMLHttpRequest.DONE && xhr.responseText) {
         parseThemeToml(xhr.responseText)
+        if (explicitName) currentThemeName = explicitName
+      }
+    }
+    xhr.send()
+  }
+
+  function loadThemeNameFile(path) {
+    if (!path) return
+    var xhr = new XMLHttpRequest()
+    xhr.open("GET", "file://" + path)
+    xhr.onreadystatechange = function() {
+      if (xhr.readyState === XMLHttpRequest.DONE && xhr.responseText) {
+        var n = String(xhr.responseText).replace(/^\s+|\s+$/g, "")
+        if (n) currentThemeName = n
       }
     }
     xhr.send()
@@ -145,12 +164,26 @@ Window {
     xhr.send()
   }
 
-  // Live theme hot-swap poll every 1.5s so switching Omarchy themes updates the game seamlessly!
   Timer {
-    running: previewWin.watchedThemePath.length > 0
+    running: !previewWin.demoThemes && previewWin.watchedThemePath.length > 0
     interval: 1500
     repeat: true
-    onTriggered: previewWin.loadThemeFile(previewWin.watchedThemePath)
+    onTriggered: {
+      previewWin.loadThemeFile(previewWin.watchedThemePath)
+      if (previewWin.themeNamePath) previewWin.loadThemeNameFile(previewWin.themeNamePath)
+    }
+  }
+
+  // Live theme-morphing showcase mode (--demo-themes)
+  Timer {
+    running: previewWin.demoThemes
+    interval: 2800
+    repeat: true
+    onTriggered: {
+      previewWin.demoThemeIdx = (previewWin.demoThemeIdx + 1) % previewWin.demoThemeList.length
+      var tName = previewWin.demoThemeList[previewWin.demoThemeIdx]
+      previewWin.loadThemeFile("/usr/share/omarchy/themes/" + tName + "/colors.toml", tName)
+    }
   }
 
   Component.onCompleted: {
@@ -161,7 +194,9 @@ Window {
       if (args[i] === "--play") playMode = true
       else if (args[i] === "--fullscreen") fullScreenMode = true
       else if (args[i] === "--random") randomMode = true
+      else if (args[i] === "--demo-themes") demoThemes = true
       else if (args[i] === "--theme-file" && i + 1 < args.length) themePath = args[i + 1]
+      else if (args[i] === "--theme-name-file" && i + 1 < args.length) themeNamePath = args[i + 1]
       else if (args[i] === "--scores-file" && i + 1 < args.length) scoresPath = args[i + 1]
       else if (args[i] === "--seed" && i + 1 < args.length) {
         var sd = parseInt(args[i + 1], 10)
@@ -171,15 +206,21 @@ Window {
         if (!isNaN(st) && st >= 1) startStage = st - 1
       }
     }
-    if (themePath) {
+    if (demoThemes) {
+      var first = demoThemeList[0]
+      loadThemeFile("/usr/share/omarchy/themes/" + first + "/colors.toml", first)
+    } else if (themePath) {
       watchedThemePath = themePath
-      loadThemeFile(themePath)
+      var parts = themePath.split("/")
+      var derived = (parts.length >= 2 && parts[parts.length - 2] !== "theme") ? parts[parts.length - 2] : ""
+      loadThemeFile(themePath, derived)
+      if (!derived && themeNamePath) loadThemeNameFile(themeNamePath)
     }
     if (scoresPath) loadScoresFile(scoresPath)
     if (randomMode) gameCanvas.generateRandom(startSeed > 0 ? startSeed : 0)
     else if (startStage > 0) gameCanvas.jumpToStage(startStage)
     if (playMode && gameCanvas.gameState && !gameCanvas.gameState.manualMode) {
-      gameCanvas.toggleManualMode()
+      gameCanvas.gameState.manualMode = true
     }
     keyRoot.forceActiveFocus()
   }
@@ -204,17 +245,44 @@ Window {
       if (event.key === Qt.Key_Escape || event.key === Qt.Key_Q) {
         previewWin.close()
         Qt.quit()
-      } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
         gameCanvas.toggleManualMode()
-      } else if (event.key === Qt.Key_R) {
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_R) {
         gameCanvas.restartStage()
-      } else if (event.key === Qt.Key_N) {
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_N) {
         gameCanvas.nextStage()
-      } else if (event.key === Qt.Key_G) {
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_G) {
         gameCanvas.generateRandom(0)
-      } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_7) {
+        event.accepted = true
+        return
+      }
+      if (event.key >= Qt.Key_1 && event.key <= Qt.Key_7) {
         gameCanvas.jumpToStage(event.key - Qt.Key_1)
-      } else if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
+        event.accepted = true
+        return
+      }
+
+      // Drop-In Arcade Takeover when watching Auto-AI!
+      var isPlayKey = (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+        || event.key === Qt.Key_Left || event.key === Qt.Key_Right || event.key === Qt.Key_Up
+        || event.key === Qt.Key_A || event.key === Qt.Key_D || event.key === Qt.Key_W)
+      if (isPlayKey && gameCanvas.gameState && !gameCanvas.gameState.manualMode) {
+        gameCanvas.triggerDropIn()
+      }
+
+      if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
         gameCanvas.setInput("left", true)
       } else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) {
         gameCanvas.setInput("right", true)
@@ -240,6 +308,7 @@ Window {
       anchors.fill: parent
       themePalette: previewWin.currentPalette
       paletteRevision: previewWin.paletteRevision
+      themeName: previewWin.currentThemeName
       manualMode: previewWin.playMode
       randomMode: previewWin.randomMode
       initialSeed: previewWin.startSeed

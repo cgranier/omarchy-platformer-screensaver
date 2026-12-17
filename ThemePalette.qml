@@ -11,9 +11,11 @@ QtObject {
   readonly property string home: Quickshell.env("HOME")
   readonly property string overridePath: Quickshell.env("OMARCHY_SCREENSAVER_THEME_FILE")
   readonly property string defaultThemePath: home + "/.local/state/omarchy/current/theme/colors.toml"
+  readonly property string themeNamePath: home + "/.local/state/omarchy/current/theme.name"
   readonly property string activePath: overridePath && overridePath.length > 0 ? overridePath : defaultThemePath
 
   property string mode: "dark"
+  property string themeName: ""
   readonly property bool isLight: mode === "light"
 
   property color background: "#1a1b26"
@@ -150,5 +152,25 @@ QtObject {
     printErrors: false
     onLoaded: root.loadColors(text())
     onFileChanged: reload()
+  }
+
+  property FileView themeNameFile: FileView {
+    path: root.themeNamePath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      if (!root.overridePath || root.overridePath === root.defaultThemePath) {
+        var n = String(text() || "").replace(/^\s+|\s+$/g, "")
+        if (n) root.themeName = n
+      }
+    }
+    onFileChanged: reload()
+  }
+
+  Component.onCompleted: {
+    if (overridePath && overridePath !== defaultThemePath) {
+      var parts = overridePath.split("/")
+      if (parts.length >= 2) themeName = parts[parts.length - 2]
+    }
   }
 }
