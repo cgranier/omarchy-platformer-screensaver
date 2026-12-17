@@ -8,7 +8,11 @@ fi
 
 REPO_URL="https://github.com/cgranier/omarchy-platformer-screensaver.git"
 TMP_CLONE=""
-cleanup() { [[ -n "$TMP_CLONE" && -d "$TMP_CLONE" ]] && rm -rf "$TMP_CLONE"; }
+cleanup() {
+  if [[ -n "$TMP_CLONE" && -d "$TMP_CLONE" ]]; then
+    rm -rf "$TMP_CLONE"
+  fi
+}
 trap cleanup EXIT
 
 # Support one-line `curl -fsSL .../install.sh | bash` installs seamlessly!
