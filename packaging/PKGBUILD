@@ -1,6 +1,6 @@
 # Maintainer: Carlos Granier <https://github.com/cgranier>
 pkgname=omarchy-platformer-screensaver
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="Theme-adaptive retro pixel-art platformer screensaver and arcade game for Omarchy"
 arch=('any')

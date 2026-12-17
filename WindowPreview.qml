@@ -23,6 +23,7 @@ Window {
   property bool fullScreenMode: false
   property bool randomMode: false
   property bool demoThemes: false
+  property bool debugKeys: false
   property int demoThemeIdx: 0
   property var demoThemeList: ["tokyo-night", "catppuccin-latte", "gruvbox", "everforest", "ethereal", "flexoki-light"]
   property int startStage: 0
@@ -63,7 +64,7 @@ Window {
   function exitNow() {
     previewWin.visible = false
     previewWin.close()
-    Qt.quit()
+    Qt.exit(0)
   }
 
   function requestScreensaverDismiss() {
@@ -221,6 +222,7 @@ Window {
       else if (args[i] === "--fullscreen") fullScreenMode = true
       else if (args[i] === "--random") randomMode = true
       else if (args[i] === "--demo-themes") demoThemes = true
+      else if (args[i] === "--debug-keys") debugKeys = true
       else if (args[i] === "--theme-file" && i + 1 < args.length) themePath = args[i + 1]
       else if (args[i] === "--theme-name-file" && i + 1 < args.length) themeNamePath = args[i + 1]
       else if (args[i] === "--scores-file" && i + 1 < args.length) scoresPath = args[i + 1]
@@ -255,8 +257,16 @@ Window {
     Qt.callLater(function() { keyRoot.forceActiveFocus() })
   }
 
-  onActiveChanged: if (active) Qt.callLater(function() { keyRoot.forceActiveFocus() })
+  onActiveChanged: {
+    if (active) Qt.callLater(function() { keyRoot.forceActiveFocus() })
+    else gameCanvas.clearInputs()
+  }
   onVisibleChanged: if (visible) Qt.callLater(function() { keyRoot.forceActiveFocus() })
+  onActiveFocusItemChanged: {
+    if (active && visible && activeFocusItem !== keyRoot) {
+      Qt.callLater(function() { keyRoot.forceActiveFocus() })
+    }
+  }
 
   // Keep keyRoot focused if Wayland activation arrives slightly after map.
   Timer {
@@ -273,6 +283,9 @@ Window {
     Keys.priority: Keys.BeforeItem
 
     Keys.onPressed: function(event) {
+      if (previewWin.debugKeys) {
+        console.log("[KEY DOWN] key=" + event.key + " text=" + JSON.stringify(event.text) + " repeat=" + event.isAutoRepeat + " joined=" + previewWin.playerJoined + " manual=" + (gameCanvas.gameState ? gameCanvas.gameState.manualMode : "null") + " focus=" + keyRoot.activeFocus)
+      }
       if (event.key === Qt.Key_Escape || event.key === Qt.Key_Q) {
         previewWin.exitNow()
         event.accepted = true
@@ -346,6 +359,9 @@ Window {
     }
 
     Keys.onReleased: function(event) {
+      if (previewWin.debugKeys) {
+        console.log("[KEY UP]   key=" + event.key + " text=" + JSON.stringify(event.text) + " repeat=" + event.isAutoRepeat)
+      }
       if (event.isAutoRepeat) {
         event.accepted = true
         return

@@ -91,6 +91,8 @@ function createGame(manualMode, initialStage, randomMode, initialSeed) {
     input: {
       left: false,
       right: false,
+      leftLatch: false,
+      rightLatch: false,
       jumpHeld: false,
       jumpBuffer: 0,
       jumpCut: false,
@@ -260,10 +262,13 @@ function triggerDropIn(state) {
   state.manualMode = true;
   state.input.left = false;
   state.input.right = false;
+  state.input.leftLatch = false;
+  state.input.rightLatch = false;
   state.input.jumpHeld = false;
   state.input.jumpBuffer = 0;
   state.input.dashPressed = false;
   state.dropInBannerTimer = 1.65;
+  state.introTimer = 0;
   state.hitstopTimer = Math.max(state.hitstopTimer, 0.055);
   state.impactFlashTimer = Math.max(state.impactFlashTimer, 0.06);
   state.impactFlashColor = "cyan";
@@ -287,6 +292,8 @@ function toggleManualMode(state) {
   state.manualMode = false;
   state.input.left = false;
   state.input.right = false;
+  state.input.leftLatch = false;
+  state.input.rightLatch = false;
   state.input.jumpHeld = false;
   state.input.jumpBuffer = 0;
   state.input.dashPressed = false;
@@ -306,6 +313,8 @@ function setInput(state, name, active) {
     if (active) state.input.dashPressed = true;
   } else {
     state.input[name] = active;
+    if (active && name === "left") state.input.leftLatch = true;
+    if (active && name === "right") state.input.rightLatch = true;
   }
 }
 
@@ -638,8 +647,10 @@ function stepGame(state, rawDt) {
 
   var moveDir = 0, wantJump = false, wantDash = false;
   if (state.manualMode) {
-    if (state.input.left) moveDir -= 1;
-    if (state.input.right) moveDir += 1;
+    if (state.input.left || state.input.leftLatch) moveDir -= 1;
+    if (state.input.right || state.input.rightLatch) moveDir += 1;
+    state.input.leftLatch = false;
+    state.input.rightLatch = false;
     wantJump = state.input.jumpBuffer > 0;
     wantDash = state.input.dashPressed;
     state.input.dashPressed = false;

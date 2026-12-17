@@ -28,6 +28,7 @@ play_mode=false
 random_mode=false
 demo_themes=false
 layershell_mode=false
+debug_keys=false
 theme_name=""
 stage_num=""
 seed_num=""
@@ -73,6 +74,9 @@ while (($# > 0)); do
       ;;
     --layershell)
       layershell_mode=true
+      ;;
+    --debug-keys)
+      debug_keys=true
       ;;
     --stage)
       shift
@@ -142,7 +146,7 @@ else
   # Default: native fullscreen QtQuick Wayland window so Hyprland delivers
   # rock-solid keyboard focus for Space/Enter Drop-In Player 1 takeover and
   # instant Esc/mouse dismissal. Disable IME so fcitx5 never swallows WASD keys.
-  unset QT_IM_MODULE
+  unset QT_IM_MODULE QT_IM_MODULES INPUT_METHOD XMODIFIERS
   export QML_XHR_ALLOW_FILE_READ=1
   export QML_DISABLE_DISK_CACHE=1
   qml_args=("$APP_DIR/WindowPreview.qml" "--" "--theme-file" "$theme_file" "--theme-name-file" "$theme_name_file" "--scores-file" "$scores_file")
@@ -165,6 +169,9 @@ else
   fi
   if [[ -n "$stage_num" ]]; then
     qml_args+=("--stage" "$stage_num")
+  fi
+  if [[ "$debug_keys" == "true" ]]; then
+    qml_args+=("--debug-keys")
   fi
   exec qml6 "${qml_args[@]}"
 fi
