@@ -1,0 +1,92 @@
+import QtQuick
+import "engine/game.js" as Game
+
+Canvas {
+  id: canvas
+
+  // Semantic theme palette object produced by ThemePalette.toPaletteObject()
+  property var themePalette: ({
+    isLight: false,
+    bg: "#1a1b26",
+    darkBg: "#13141c",
+    darkerBg: "#0e0e14",
+    lightBg: "#24283b",
+    selection: "#292e42",
+    muted: "#414868",
+    fg: "#a9b1d6",
+    darkFg: "#565f89",
+    brightFg: "#c0caf5",
+    accent: "#7aa2f7",
+    red: "#f7768e",
+    brightRed: "#ff7a93",
+    yellow: "#e0af68",
+    brightYellow: "#ff9e64",
+    orange: "#eb927b",
+    green: "#9ece6a",
+    brightGreen: "#b9f27c",
+    cyan: "#449dab",
+    brightCyan: "#0db9d7",
+    blue: "#7aa2f7",
+    magenta: "#ad8ee6",
+    brightMagenta: "#bb9af7"
+  })
+
+  property int paletteRevision: 0
+  property bool manualMode: false
+  property int initialStage: 0
+
+  property var gameState: null
+
+  renderStrategy: Canvas.Cooperative
+
+  function setInput(name, active) {
+    if (!gameState) return
+    Game.setInput(gameState, name, active)
+  }
+
+  function jumpToStage(idx) {
+    if (!gameState) return
+    Game.jumpToStage(gameState, idx)
+    requestPaint()
+  }
+
+  function nextStage() {
+    if (!gameState) return
+    Game.jumpToStage(gameState, gameState.stageIndex + 1)
+    requestPaint()
+  }
+
+  function restartStage() {
+    if (!gameState) return
+    Game.restartStage(gameState)
+    requestPaint()
+  }
+
+  function toggleManualMode() {
+    if (!gameState) return
+    Game.toggleManualMode(gameState)
+    requestPaint()
+  }
+
+  Component.onCompleted: {
+    gameState = Game.createGame(manualMode, initialStage)
+    requestPaint()
+  }
+
+  onPaletteRevisionChanged: requestPaint()
+
+  FrameAnimation {
+    running: canvas.visible && canvas.width > 0 && canvas.height > 0
+    onTriggered: {
+      if (!canvas.gameState) return
+      Game.stepGame(canvas.gameState, frameTime > 0 ? frameTime : (1 / 60))
+      canvas.requestPaint()
+    }
+  }
+
+  onPaint: {
+    if (!gameState) return
+    var ctx = getContext("2d")
+    Game.renderGame(ctx, width, height, gameState, themePalette)
+  }
+}
