@@ -141,7 +141,8 @@ if [[ "$layershell_mode" == "true" ]]; then
 else
   # Default: native fullscreen QtQuick Wayland window so Hyprland delivers
   # rock-solid keyboard focus for Space/Enter Drop-In Player 1 takeover and
-  # instant Esc/mouse dismissal.
+  # instant Esc/mouse dismissal. Disable IME so fcitx5 never swallows WASD keys.
+  unset QT_IM_MODULE
   export QML_XHR_ALLOW_FILE_READ=1
   export QML_DISABLE_DISK_CACHE=1
   qml_args=("$APP_DIR/WindowPreview.qml" "--" "--theme-file" "$theme_file" "--theme-name-file" "$theme_name_file" "--scores-file" "$scores_file")

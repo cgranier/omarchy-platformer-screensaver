@@ -333,23 +333,31 @@ Window {
         gameCanvas.triggerDropIn()
       }
 
-      if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
+      if (event.key === Qt.Key_Left || event.key === Qt.Key_A || event.text === "a" || event.text === "A") {
         gameCanvas.setInput("left", true)
-      } else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) {
+      } else if (event.key === Qt.Key_Right || event.key === Qt.Key_D || event.text === "d" || event.text === "D") {
         gameCanvas.setInput("right", true)
-      } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Up || event.key === Qt.Key_W) {
+      } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Up || event.key === Qt.Key_W || event.text === "w" || event.text === "W") {
         if (!event.isAutoRepeat) gameCanvas.setInput("jump", true)
-      } else if (event.key === Qt.Key_Shift || event.key === Qt.Key_K || event.key === Qt.Key_X) {
+      } else if (event.key === Qt.Key_Shift || event.key === Qt.Key_K || event.key === Qt.Key_X || event.text === "k" || event.text === "x") {
         if (!event.isAutoRepeat) gameCanvas.setInput("dash", true)
       }
       event.accepted = true
     }
 
     Keys.onReleased: function(event) {
-      if (event.key === Qt.Key_Left || event.key === Qt.Key_A) gameCanvas.setInput("left", false)
-      if (event.key === Qt.Key_Right || event.key === Qt.Key_D) gameCanvas.setInput("right", false)
-      if (event.key === Qt.Key_Space || event.key === Qt.Key_Up || event.key === Qt.Key_W) {
-        if (!event.isAutoRepeat) gameCanvas.setInput("jump", false)
+      if (event.isAutoRepeat) {
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Left || event.key === Qt.Key_A || event.text === "a" || event.text === "A") {
+        gameCanvas.setInput("left", false)
+      }
+      if (event.key === Qt.Key_Right || event.key === Qt.Key_D || event.text === "d" || event.text === "D") {
+        gameCanvas.setInput("right", false)
+      }
+      if (event.key === Qt.Key_Space || event.key === Qt.Key_Up || event.key === Qt.Key_W || event.text === "w" || event.text === "W") {
+        gameCanvas.setInput("jump", false)
       }
       event.accepted = true
     }
@@ -369,7 +377,7 @@ Window {
 
     MouseArea {
       anchors.fill: parent
-      hoverEnabled: previewWin.screensaverMode && !previewWin.playerJoined
+      hoverEnabled: true
       cursorShape: (previewWin.screensaverMode && !previewWin.playerJoined) ? Qt.BlankCursor : Qt.ArrowCursor
 
       property bool hasAnchor: false
