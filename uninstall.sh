@@ -4,6 +4,7 @@ set -euo pipefail
 INSTALL_DIR="$HOME/.local/share/omarchy-platformer-screensaver"
 BIN_DIR="$HOME/.local/bin"
 APPS_DIR="$HOME/.local/share/applications"
+VIBES_DIR="$HOME/Games/vibes/omarchy-platformer"
 UWSM_ENV_FILE="$HOME/.config/uwsm/env.d/omarchy-platformer-screensaver.conf"
 MENU_EXT_FILE="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
 BASH_PROFILE="$HOME/.bash_profile"
@@ -40,6 +41,6 @@ fi
 
 rm -f "$BIN_DIR/omarchy-platformer-screensaver"
 rm -f "$APPS_DIR/omarchy-platformer.desktop"
-rm -rf "$INSTALL_DIR"
+rm -rf "$INSTALL_DIR" "$VIBES_DIR"
 
 echo "Uninstalled Omarchy Platformer Screensaver and restored stock Omarchy screensaver."

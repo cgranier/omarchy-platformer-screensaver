@@ -113,6 +113,9 @@ Canvas {
     onTriggered: {
       if (!canvas.gameState) return
       Game.stepGame(canvas.gameState, frameTime > 0 ? frameTime : (1 / 60))
+      if (canvas.gameState.sfxQueue && canvas.gameState.sfxQueue.length > 0) {
+        canvas.gameState.sfxQueue.length = 0
+      }
       if (canvas.gameState.newRecordEvent) {
         canvas.gameState.newRecordEvent = null
         canvas.recordUpdated(JSON.stringify(canvas.gameState.bestTimes))

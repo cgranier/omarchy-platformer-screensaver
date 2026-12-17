@@ -47,7 +47,8 @@ Every pixel—sky, clouds, bricks, sprites, HUD, and effects—automatically ada
 - **Drop-In Arcade Mode**: Press **`Space`** or **`Enter`** directly during the idle screensaver to flash **`PLAYER 1 JOINED!`** and play right where the AI left off—or press **`Tab`** to hand controls back to Auto-AI.
 - **Live Theme Adaptation**: Reads your active Omarchy `colors.toml` & `theme.name` live (dark, light, and monochrome themes) with hot-reload support and a `--demo-themes` showcase mode.
 - **Multi-Monitor Native Overlay**: Uses Quickshell `wlr-layer-shell` (`WlrLayer.Overlay`) across every monitor, starting each display on a distinct stage and dismissing cleanly on mouse move, click, scroll, or `Esc`.
-- **Persistent Speedrun Records**: Fastest `INSTALL` time per stage is saved to `~/.local/state/omarchy-platformer-screensaver/scores.json`.
+- **Omarchy Game Vibes Integration**: Includes an offline single-file HTML5 build (`index.html` + `icon.svg`) with **synthesized 8-bit Web Audio chiptune SFX** (`M` to mute), Game Vibes `#palette=` theming, pause menu (`Esc`), and `Q` to return to Game Vibes—installable directly from `omarchy games vibes install` or `./install.sh`!
+- **Persistent Speedrun Records**: Fastest `INSTALL` time per stage is saved to `~/.local/state/omarchy-platformer-screensaver/scores.json` (and `localStorage` in Game Vibes).
 
 ---
 
@@ -100,6 +101,14 @@ To uninstall (and automatically restore Omarchy's built-in screensaver):
 ```bash
 ./uninstall.sh
 ```
+
+### Game Vibes Only (Directly from Omarchy)
+
+```bash
+omarchy games vibes install https://github.com/cgranier/omarchy-platformer-screensaver
+```
+
+Or launch it anytime from **Game Vibes** in the app launcher (`Super + Space`), with built-in 8-bit Web Audio chiptune SFX!
 
 ### Arch Linux Package (`PKGBUILD`)
 A distribution-ready `PKGBUILD` is included in [`packaging/PKGBUILD`](packaging/PKGBUILD).

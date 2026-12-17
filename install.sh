@@ -27,6 +27,7 @@ INSTALL_DIR="$HOME/.local/share/omarchy-platformer-screensaver"
 OVERRIDE_BIN_DIR="$INSTALL_DIR/override-bin"
 BIN_DIR="$HOME/.local/bin"
 APPS_DIR="$HOME/.local/share/applications"
+VIBES_DIR="$HOME/Games/vibes/omarchy-platformer"
 UWSM_ENV_DIR="$HOME/.config/uwsm/env.d"
 UWSM_ENV_FILE="$UWSM_ENV_DIR/omarchy-platformer-screensaver.conf"
 MENU_EXT_DIR="$HOME/.config/omarchy/extensions"
@@ -46,6 +47,7 @@ Installs the Omarchy Platformer Screensaver for the current user:
   - App files  -> ~/.local/share/omarchy-platformer-screensaver/
   - Launcher   -> ~/.local/bin/omarchy-platformer-screensaver
   - App entry  -> ~/.local/share/applications/omarchy-platformer.desktop
+  - Game Vibes -> ~/Games/vibes/omarchy-platformer/ (index.html + icon.svg)
 
 Options:
   --set-default   Wire this up as your default Omarchy idle & menu screensaver
@@ -79,7 +81,7 @@ for dep in quickshell qml6; do
   fi
 done
 
-mkdir -p "$INSTALL_DIR/engine" "$BIN_DIR" "$APPS_DIR"
+mkdir -p "$INSTALL_DIR/engine" "$BIN_DIR" "$APPS_DIR" "$VIBES_DIR"
 
 install -m 0644 "$SCRIPT_DIR/shell.qml" "$INSTALL_DIR/shell.qml"
 install -m 0644 "$SCRIPT_DIR/ThemePalette.qml" "$INSTALL_DIR/ThemePalette.qml"
@@ -90,6 +92,13 @@ install -m 0644 "$SCRIPT_DIR/engine/level.js" "$INSTALL_DIR/engine/level.js"
 install -m 0644 "$SCRIPT_DIR/engine/game.js" "$INSTALL_DIR/engine/game.js"
 install -m 0755 "$SCRIPT_DIR/launch.sh" "$INSTALL_DIR/launch.sh"
 
+if [[ -f "$SCRIPT_DIR/index.html" ]]; then
+  install -m 0644 "$SCRIPT_DIR/index.html" "$VIBES_DIR/index.html"
+fi
+if [[ -f "$SCRIPT_DIR/icon.svg" ]]; then
+  install -m 0644 "$SCRIPT_DIR/icon.svg" "$VIBES_DIR/icon.svg"
+fi
+
 ln -sf "$INSTALL_DIR/launch.sh" "$BIN_DIR/omarchy-platformer-screensaver"
 
 cat > "$APPS_DIR/omarchy-platformer.desktop" <<EOF
@@ -98,12 +107,13 @@ Type=Application
 Name=Omarchy Platformer
 Comment=Playable retro pixel-art platformer and Omarchy screensaver
 Exec=$BIN_DIR/omarchy-platformer-screensaver --play
-Icon=applications-games
+Icon=$VIBES_DIR/icon.svg
 Terminal=false
 Categories=Game;ArcadeGame;
 EOF
 
 echo "Installed Omarchy Platformer Screensaver to $INSTALL_DIR"
+echo "Installed Game Vibes edition to $VIBES_DIR"
 echo "CLI command: omarchy-platformer-screensaver [force|--play|--windowed|--stage 1-7|--random]"
 
 if [[ "$set_default" == "true" ]]; then

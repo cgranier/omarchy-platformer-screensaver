@@ -73,6 +73,7 @@ function createGame(manualMode, initialStage, randomMode, initialSeed) {
     bestTimes: {},
     newRecordFlag: false,
     newRecordEvent: null,
+    sfxQueue: [],
     phase: "running",
     phaseTimer: 0,
     nextStageIndex: 0,
@@ -248,6 +249,11 @@ function restartStage(state) {
 }
 
 // Seamless Arcade Cabinet Drop-In! Takes over right where the AI left off.
+function emitSfx(state, name, extra) {
+  if (!state || !state.sfxQueue) return;
+  if (state.sfxQueue.length < 16) state.sfxQueue.push({ name: name, extra: extra || 0 });
+}
+
 function triggerDropIn(state) {
   if (!state) return;
   if (state.manualMode) return;
@@ -269,6 +275,7 @@ function triggerDropIn(state) {
     spawnShockwave(state, state.hero.x + 11, state.hero.y + 12, 48, "cyan");
     spawnPopup(state, state.hero.x + 11, state.hero.y - 12, "PLAYER 1!", "cyan");
   }
+  emitSfx(state, "dropin");
   triggerShake(state, 3.5, 0.18);
 }
 
@@ -650,6 +657,7 @@ function stepGame(state, rawDt) {
     h.vy = Math.min(h.vy, 0) * 0.25;
     h.scaleX = 1.34;
     h.scaleY = 0.74;
+    emitSfx(state, "dash");
     spawnBurst(state, h.x + h.w * 0.5, h.y + h.h * 0.5, "cyan", 8);
     spawnShockwave(state, h.x + h.w * 0.5, h.y + h.h * 0.5, 22, "cyan");
     spawnPopup(state, h.x + 8, h.y - 8, "DASH!", "cyan");
@@ -678,6 +686,7 @@ function stepGame(state, rawDt) {
       h.scaleX = 0.82;
       h.scaleY = 1.22;
       state.input.jumpBuffer = 0;
+      emitSfx(state, "swim");
       spawnBurst(state, h.x + h.w * 0.5, h.y + h.h, "cyan", 5);
     } else if (h.coyoteTime > 0) {
       h.vy = JUMP_VEL * (lvl.gravityScale < 0.7 ? 0.82 : 1.0);
@@ -687,6 +696,7 @@ function stepGame(state, rawDt) {
       h.scaleX = 0.76;
       h.scaleY = 1.28;
       state.input.jumpBuffer = 0;
+      emitSfx(state, "jump");
       spawnDust(state, h.x + h.w * 0.5, h.y + h.h, 5);
     } else if (h.airJumpsLeft > 0) {
       h.vy = DOUBLE_JUMP_VEL * (lvl.gravityScale < 0.7 ? 0.84 : 1.0);
@@ -695,6 +705,7 @@ function stepGame(state, rawDt) {
       h.scaleX = 0.78;
       h.scaleY = 1.24;
       state.input.jumpBuffer = 0;
+      emitSfx(state, "doublejump");
       spawnBurst(state, h.x + h.w * 0.5, h.y + h.h, "cyan", 8);
       spawnShockwave(state, h.x + h.w * 0.5, h.y + h.h, 18, "cyan");
     }
@@ -798,6 +809,7 @@ function stepGame(state, rawDt) {
         h.scaleX = 0.72;
         h.scaleY = 1.34;
         sp.cooldown = 0.35;
+        emitSfx(state, "spring");
         spawnBurst(state, sp.x + sp.w * 0.5, sp.y, "cyan", 8);
         spawnShockwave(state, sp.x + sp.w * 0.5, sp.y, 24, "cyan");
         spawnPopup(state, sp.x + 6, sp.y - 10, "BOOST!", "cyan");
@@ -830,6 +842,7 @@ function stepGame(state, rawDt) {
       gem.collected = true;
       state.pkgsCollected++;
       addFever(state, 1);
+      emitSfx(state, "pkg", state.pkgsCollected);
       spawnBurst(state, gem.x, gy, "green", 7);
       if (state.pkgsCollected % 3 === 1) {
         var pkgText = PKG_POPUPS[state.pkgPopupIdx % PKG_POPUPS.length];
@@ -898,6 +911,7 @@ function stepGame(state, rawDt) {
     state.hitstopTimer = 0.07;
     state.impactFlashTimer = 0.07;
     state.impactFlashColor = "green";
+    emitSfx(state, "victory");
     triggerShake(state, 4.5, 0.28);
     spawnShockwave(state, lvl.finishX, lvl.finishPodiumY - 45, 64, "green");
     spawnBurst(state, lvl.finishX, lvl.finishPodiumY - 45, "green", 28);
@@ -976,6 +990,7 @@ function hurtHero(state, label) {
   state.feverStreak = 0;
   state.overclocked = false;
   state.hitstopTimer = Math.max(state.hitstopTimer, 0.045);
+  emitSfx(state, "hurt");
   triggerShake(state, 4, 0.22);
   spawnBurst(state, h.x + h.w * 0.5, h.y + h.h * 0.5, "red", 12);
   spawnPopup(state, h.x, h.y - 8, label || "HOTFIX!", "red");
@@ -1091,6 +1106,7 @@ function updateEnemies(state, dt) {
         }
         // Crunchy hitstop + shockwave + impact flash on combos!
         state.hitstopTimer = Math.max(state.hitstopTimer, state.comboCount >= 2 ? 0.068 : 0.044);
+        emitSfx(state, "stomp", state.comboCount);
         if (state.comboCount >= 2) {
           state.impactFlashTimer = Math.max(state.impactFlashTimer, 0.05);
           state.impactFlashColor = "brightFg";
@@ -1122,6 +1138,7 @@ function updateEnemies(state, dt) {
         h.scaleX = 1.30;
         h.scaleY = 0.72;
         state.hitstopTimer = Math.max(state.hitstopTimer, 0.04);
+        emitSfx(state, "clock");
         triggerShake(state, 2.8, 0.14);
         spawnShockwave(state, e.x + e.w * 0.5, e.y, 26, "yellow");
         spawnBurst(state, e.x + e.w * 0.5, e.y, "yellow", 10);
@@ -1176,6 +1193,7 @@ function updateBoss(state, dt) {
         state.hitstopTimer = 0.14;
         state.impactFlashTimer = 0.095;
         state.impactFlashColor = "brightFg";
+        emitSfx(state, "bossko");
         triggerShake(state, 7.5, 0.42);
         spawnShockwave(state, b.x + b.w * 0.5, b.y + b.h * 0.5, 86, "green");
         spawnShockwave(state, b.x + b.w * 0.5, b.y + b.h * 0.5, 58, "yellow");
@@ -1186,6 +1204,7 @@ function updateBoss(state, dt) {
         state.hitstopTimer = 0.095;
         state.impactFlashTimer = 0.065;
         state.impactFlashColor = "yellow";
+        emitSfx(state, "bosshit");
         triggerShake(state, 5.5, 0.28);
         spawnShockwave(state, b.x + b.w * 0.5, b.y + 8, 52, "yellow");
         spawnBurst(state, b.x + b.w * 0.5, b.y + 8, "yellow", 20);

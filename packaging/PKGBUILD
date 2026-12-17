@@ -1,6 +1,6 @@
 # Maintainer: Carlos Granier <https://github.com/cgranier>
 pkgname=omarchy-platformer-screensaver
-pkgver=1.1.0
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Theme-adaptive retro pixel-art platformer screensaver and arcade game for Omarchy"
 arch=('any')
@@ -22,6 +22,8 @@ package() {
   install -Dm644 engine/sprites.js "$dest/engine/sprites.js"
   install -Dm644 engine/level.js "$dest/engine/level.js"
   install -Dm644 engine/game.js "$dest/engine/game.js"
+  install -Dm644 index.html "$dest/index.html"
+  install -Dm644 icon.svg "$dest/icon.svg"
   install -Dm755 launch.sh "$dest/launch.sh"
 
   install -dm755 "$pkgdir/usr/bin"
