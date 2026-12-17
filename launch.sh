@@ -1,25 +1,50 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve real directory even when invoked via symlink (e.g. ~/.local/bin/omarchy-launch-screensaver)
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+# Support system-installed copy (/usr/share/omarchy-platformer-screensaver) or repo checkout
+if [[ -f "$SCRIPT_DIR/shell.qml" ]]; then
+  APP_DIR="$SCRIPT_DIR"
+elif [[ -f "/usr/share/omarchy-platformer-screensaver/shell.qml" ]]; then
+  APP_DIR="/usr/share/omarchy-platformer-screensaver"
+elif [[ -f "$HOME/.local/share/omarchy-platformer-screensaver/shell.qml" ]]; then
+  APP_DIR="$HOME/.local/share/omarchy-platformer-screensaver"
+else
+  echo "omarchy-platformer-screensaver: could not locate shell.qml" >&2
+  exit 1
+fi
 
 force=false
 windowed=false
 play_mode=false
+random_mode=false
 theme_name=""
 stage_num=""
+seed_num=""
 
 usage() {
   cat <<'EOF'
-Usage: ./launch.sh [force] [options]
+Usage: omarchy-platformer-screensaver [force] [options]
 
 Launch the Omarchy Platformer Screensaver.
 
 Options:
   force, --force        Launch even if Omarchy's screensaver toggle is off
   --windowed            Run in a 1280x720 preview window (via qml6) instead of fullscreen overlay
-  --play                Playable arcade mode (A/D or Arrows, Space=Jump/2x Jump, Shift=Dash, 1-4=Stage, R=Reset, Tab=AI, Esc=Quit)
-  --stage <1-4>         Start on a specific stage (1=Skyline, 2=Citadel, 3=Hyper-Compile, 4=Beat the Clock Boss)
+  --play                Playable arcade mode (A/D or Arrows, Space=Jump/Swim, Shift=Dash, 1-7=Stage, G=Random, R=Reset, Tab=AI, Esc=Quit)
+  --stage <1-7>         Start on a specific stage:
+                          1=Skyline, 2=Citadel, 3=Hyper-Compile, 4=Beat the Clock (Boss),
+                          5=Deep Kernel (Underwater), 6=Zero-G Orbit (Space), 7=Root Cavern
+  --random              Start in procedural endless random stage mode
+  --seed <N>            Generate a deterministic procedural stage for seed N
   --theme <name|path>   Test with a specific Omarchy theme (e.g. catppuccin-latte, gruvbox)
   -h, --help            Show this help
 EOF
@@ -36,10 +61,19 @@ while (($# > 0)); do
     --play)
       play_mode=true
       ;;
+    --random)
+      random_mode=true
+      ;;
     --stage)
       shift
-      [[ -n "${1:-}" ]] || { echo "Missing value for --stage (1-4)" >&2; exit 1; }
+      [[ -n "${1:-}" ]] || { echo "Missing value for --stage (1-7)" >&2; exit 1; }
       stage_num="$1"
+      ;;
+    --seed)
+      shift
+      [[ -n "${1:-}" ]] || { echo "Missing value for --seed" >&2; exit 1; }
+      seed_num="$1"
+      random_mode=true
       ;;
     --theme)
       shift
@@ -51,9 +85,7 @@ while (($# > 0)); do
       exit 0
       ;;
     *)
-      echo "Unknown option: $1" >&2
-      usage >&2
-      exit 1
+      # Ignore unknown extra args that omarchy-launch-screensaver callers might pass (like --effect)
       ;;
   esac
   shift
@@ -81,17 +113,23 @@ if [[ -n "$theme_name" ]]; then
   fi
 fi
 
+scores_file="$HOME/.local/state/omarchy-platformer-screensaver/scores.json"
+
 if [[ "$windowed" == "true" || "$play_mode" == "true" ]]; then
-  # Use a native Wayland QtQuick window for --play and --windowed so Hyprland
-  # routes keyboard input directly to the game without layer-shell focus races.
   export QML_XHR_ALLOW_FILE_READ=1
   export QML_DISABLE_DISK_CACHE=1
-  qml_args=("$SCRIPT_DIR/WindowPreview.qml" "--" "--theme-file" "$theme_file")
+  qml_args=("$APP_DIR/WindowPreview.qml" "--" "--theme-file" "$theme_file" "--scores-file" "$scores_file")
   if [[ "$play_mode" == "true" ]]; then
     qml_args+=("--play")
   fi
   if [[ "$windowed" == "false" ]]; then
     qml_args+=("--fullscreen")
+  fi
+  if [[ "$random_mode" == "true" ]]; then
+    qml_args+=("--random")
+  fi
+  if [[ -n "$seed_num" ]]; then
+    qml_args+=("--seed" "$seed_num")
   fi
   if [[ -n "$stage_num" ]]; then
     qml_args+=("--stage" "$stage_num")
@@ -99,8 +137,14 @@ if [[ "$windowed" == "true" || "$play_mode" == "true" ]]; then
   exec qml6 "${qml_args[@]}"
 else
   export OMARCHY_SCREENSAVER_THEME_FILE="$theme_file"
+  if [[ "$random_mode" == "true" ]]; then
+    export OMARCHY_SCREENSAVER_RANDOM="1"
+  fi
+  if [[ -n "$seed_num" ]]; then
+    export OMARCHY_SCREENSAVER_SEED="$seed_num"
+  fi
   if [[ -n "$stage_num" ]]; then
     export OMARCHY_SCREENSAVER_STAGE="$stage_num"
   fi
-  exec quickshell -n -p "$SCRIPT_DIR/shell.qml"
+  exec quickshell -n -p "$APP_DIR/shell.qml"
 fi

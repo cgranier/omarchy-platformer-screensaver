@@ -8,18 +8,25 @@ var RUN_SPEED = 132;
 var DASH_SPEED = 212;
 var JUMP_VEL = -305;
 var DOUBLE_JUMP_VEL = -275;
+var SWIM_KICK_VEL = -195;
 var SPRING_VEL = -415;
 var STOMP_VEL = -265;
 
-function createGame(manualMode, initialStage) {
-  var startStage = typeof initialStage === "number" && initialStage >= 0 ? initialStage : 0;
+function createGame(manualMode, initialStage, randomMode, initialSeed) {
+  var isRnd = !!randomMode || (typeof initialStage === "number" && initialStage < 0);
+  var startStage = isRnd ? -1 : ((typeof initialStage === "number" && initialStage >= 0) ? (initialStage % Level.STAGE_COUNT) : 0);
   var state = {
     manualMode: !!manualMode,
-    stageIndex: startStage % Level.STAGE_COUNT,
+    randomMode: isRnd,
+    stageIndex: startStage,
+    randomSeed: initialSeed || (Math.floor(Math.random() * 89999) + 10000),
     runIndex: 0,
     time: 0,
     runTime: 0,
-    bestTimes: {},         // per-stage fastest times
+    introTimer: 0,
+    bestTimes: {},
+    newRecordFlag: false,
+    newRecordEvent: null,  // consumed by QML host to persist scores.json
     phase: "running",      // "running" | "victory" | "transition"
     phaseTimer: 0,
     nextStageIndex: 0,
@@ -49,20 +56,29 @@ function createGame(manualMode, initialStage) {
     popups: [],
     afterimages: [],
     stars: [],
-    clouds: []
+    clouds: [],
+    bubbles: []
   };
 
   initBackdrop(state);
-  loadStage(state, state.stageIndex, 0);
+  loadStage(state, startStage, 0, state.randomSeed);
   return state;
+}
+
+function loadSavedScores(state, scoresObj) {
+  if (!state || !scoresObj || typeof scoresObj !== "object") return;
+  for (var k in scoresObj) {
+    var v = Number(scoresObj[k]);
+    if (isFinite(v) && v > 0) state.bestTimes[k] = v;
+  }
 }
 
 function initBackdrop(state) {
   state.stars = [];
-  for (var i = 0; i < 64; i++) {
+  for (var i = 0; i < 72; i++) {
     state.stars.push({
-      x: (i * 97 + 23) % 900,
-      y: 26 + ((i * 53 + 11) % 150),
+      x: (i * 97 + 23) % 920,
+      y: 26 + ((i * 53 + 11) % 165),
       size: (i % 5 === 0) ? 2 : 1,
       phase: i * 0.7
     });
@@ -76,13 +92,29 @@ function initBackdrop(state) {
       speed: 5 + (c % 3) * 3
     });
   }
+  state.bubbles = [];
+  for (var b = 0; b < 32; b++) {
+    state.bubbles.push({
+      x: (b * 61 + 17) % 640,
+      y: 30 + ((b * 43) % 220),
+      r: (b % 3 === 0) ? 3 : 2,
+      speed: 14 + (b % 4) * 6,
+      phase: b * 0.8
+    });
+  }
 }
 
-function loadStage(state, stageIndex, runIndex) {
-  state.stageIndex = ((stageIndex % Level.STAGE_COUNT) + Level.STAGE_COUNT) % Level.STAGE_COUNT;
+function loadStage(state, stageIndex, runIndex, seedOverride) {
+  var isRnd = stageIndex < 0;
+  state.stageIndex = isRnd ? -1 : (((stageIndex % Level.STAGE_COUNT) + Level.STAGE_COUNT) % Level.STAGE_COUNT);
   state.runIndex = runIndex;
-  state.level = Level.buildStage(state.stageIndex, runIndex);
+  var seed = seedOverride || (Math.floor(Math.random() * 89999) + 10000);
+  if (isRnd) state.randomSeed = seed;
+
+  state.level = Level.buildStage(state.stageIndex, runIndex, seed);
   state.runTime = 0;
+  state.introTimer = 2.0;
+  state.newRecordFlag = false;
   state.phase = "running";
   state.phaseTimer = 0;
   state.bugsSquashed = 0;
@@ -125,17 +157,23 @@ function loadStage(state, stageIndex, runIndex) {
   };
 
   spawnBurst(state, state.hero.x + 11, state.hero.y + 12, "accent", 14);
-  spawnPopup(state, state.hero.x + 18, state.hero.y - 10, state.level.code + " " + state.level.name, "accent");
 }
 
 function jumpToStage(state, stageIndex) {
+  state.randomMode = false;
   state.fadeAlpha = 0;
   loadStage(state, stageIndex, state.runIndex);
 }
 
+function generateRandomStage(state, optionalSeed) {
+  state.fadeAlpha = 0;
+  var seed = optionalSeed || (Math.floor(Math.random() * 89999) + 10000);
+  loadStage(state, -1, state.runIndex, seed);
+}
+
 function restartStage(state) {
   state.fadeAlpha = 0;
-  loadStage(state, state.stageIndex, state.runIndex);
+  loadStage(state, state.stageIndex, state.runIndex, state.randomSeed);
 }
 
 function toggleManualMode(state) {
@@ -199,12 +237,7 @@ function spawnDust(state, x, y, count) {
 
 function spawnPopup(state, x, y, text, colorKey) {
   state.popups.push({
-    x: x, y: y,
-    vy: -28,
-    text: text,
-    colorKey: colorKey,
-    life: 1.0,
-    maxLife: 1.0
+    x: x, y: y, vy: -28, text: text, colorKey: colorKey, life: 1.0, maxLife: 1.0
   });
 }
 
@@ -214,7 +247,7 @@ function triggerShake(state, mag, duration) {
 }
 
 // =============================================================================
-// AUTONOMOUS SPEEDRUNNER + BOSS-FIGHTER AI
+// AUTONOMOUS SPEEDRUNNER + BOSS-FIGHTER + BIOME-AWARE AI
 // =============================================================================
 function computeAiControls(state, dt) {
   var h = state.hero;
@@ -223,54 +256,59 @@ function computeAiControls(state, dt) {
   var heroFootY = h.y + h.h;
   var heroCenterX = h.x + h.w * 0.5;
 
-  // --- BOSS ARENA AI (Stage 4: actively fights and defeats Chrono-Beetle!) ---
+  // --- BOSS ARENA AI (Stage 4: defeats Chrono-Beetle!) ---
   if (lvl.hasBoss && lvl.boss && lvl.boss.alive && h.x >= lvl.boss.arenaStartX - 10) {
     var b = lvl.boss;
     var bossCx = b.x + b.w * 0.5;
     var dxBoss = bossCx - heroCenterX;
 
     if (b.hurtTimer > 0) {
-      // Back off slightly while boss is flashing invulnerable
       ctrl.moveDir = dxBoss > 0 ? -1 : 1;
       if (h.x < b.minX + 30) ctrl.moveDir = 1;
       if (h.x > b.maxX - 45) ctrl.moveDir = -1;
       if (h.onGround && Math.abs(dxBoss) < 60) ctrl.wantJump = true;
     } else {
-      // Move toward Chrono-Beetle and leap high to stomp its glowing top bell!
       ctrl.moveDir = dxBoss >= 0 ? 1 : -1;
-      if (Math.abs(dxBoss) < 72 && h.onGround) {
-        ctrl.wantJump = true;
-      } else if (!h.onGround && h.vy > 30 && Math.abs(dxBoss) < 42 && h.y > b.y - 24 && h.airJumpsLeft > 0) {
-        // Double-jump to clear the shell cleanly and land right on top!
-        ctrl.wantJump = true;
-      }
+      if (Math.abs(dxBoss) < 72 && h.onGround) ctrl.wantJump = true;
+      else if (!h.onGround && h.vy > 30 && Math.abs(dxBoss) < 42 && h.y > b.y - 24 && h.airJumpsLeft > 0) ctrl.wantJump = true;
     }
     return ctrl;
   }
 
-  // Advance waypoint index once passed
   while (h.waypointIdx < lvl.waypoints.length && h.x > lvl.waypoints[h.waypointIdx].x + 14) {
     h.waypointIdx++;
   }
   var wp = h.waypointIdx < lvl.waypoints.length ? lvl.waypoints[h.waypointIdx] : null;
 
-  // 1. Speed-dash when the giant chasing clock looms close
+  // Underwater buoyancy kick so AI swims smoothly over the rooftops!
+  if (lvl.swimMode && h.y > 146 && h.vy > 22) {
+    ctrl.wantJump = true;
+  }
+
+  // Speed-dash when the giant chasing clock looms close
   if (lvl.hasChaser && h.x - state.chaser.x < 165 && h.dashCooldown <= 0 && h.dashTimer <= 0) {
     ctrl.wantDash = true;
   }
 
-  // 2. Evade clock-hand pendulums
+  // Evade clock-hand pendulums
   for (var pIdx = 0; pIdx < lvl.pendulums.length; pIdx++) {
     var pen = lvl.pendulums[pIdx];
     var pdx = pen.cx - heroCenterX;
     if (pdx > -10 && pdx < 56 && Math.abs(pen.cy - (h.y + 12)) < 48) {
-      if (h.onGround || (h.vy > 20 && h.airJumpsLeft > 0)) {
-        ctrl.wantJump = true;
-      }
+      if (h.onGround || (h.vy > 20 && h.airJumpsLeft > 0)) ctrl.wantJump = true;
     }
   }
 
-  // 3. React to enemies ahead (stomp bugs/slimes, vault clocks/sawblades/swoopers!)
+  // Dash past dropping stalactites!
+  for (var si = 0; si < lvl.stalactites.length; si++) {
+    var st = lvl.stalactites[si];
+    if (st.state === "shake" || st.state === "fall") {
+      var sdx = st.x - heroCenterX;
+      if (sdx > -10 && sdx < 46 && h.dashCooldown <= 0) ctrl.wantDash = true;
+    }
+  }
+
+  // React to enemies ahead
   for (var i = 0; i < lvl.enemies.length; i++) {
     var e = lvl.enemies[i];
     if (!e.alive) continue;
@@ -279,32 +317,32 @@ function computeAiControls(state, dt) {
 
     if ((e.kind === "bug" || e.kind === "slime") && dx > 6 && dx < 56 && Math.abs(dy) < 26) {
       if (h.onGround && dx < 48) ctrl.wantJump = true;
-    } else if (e.kind === "saw" && dx > 4 && dx < 68 && Math.abs(dy) < 34) {
-      if (h.onGround) {
+    } else if ((e.kind === "saw" || e.kind === "anchor" || e.kind === "meteor") && dx > 4 && dx < 68 && Math.abs(dy) < 36) {
+      if (h.onGround || lvl.swimMode) {
         ctrl.wantJump = true;
-        if (dx < 46 && h.dashCooldown <= 0) ctrl.wantDash = true;
+        if (dx < 44 && h.dashCooldown <= 0) ctrl.wantDash = true;
       } else if (h.vy > 10 && h.airJumpsLeft > 0 && Math.abs(dx) < 34) {
         ctrl.wantJump = true;
       }
+    } else if (e.kind === "sat" && (e.firing || e.warning) && dx > 6 && dx < 54) {
+      if (h.dashCooldown <= 0) ctrl.wantDash = true;
     } else if (e.kind === "clock" && dx > 4 && dx < 62 && Math.abs(dy) < 32) {
       if (h.onGround) {
         ctrl.wantJump = true;
         if (dx < 40 && h.dashCooldown <= 0) ctrl.wantDash = true;
       }
-    } else if ((e.kind === "glitch" || e.kind === "swooper") && dx > 6 && dx < 54 && Math.abs(dy) < 28) {
-      if (h.onGround && e.y > h.y - 10) ctrl.wantJump = true;
+    } else if ((e.kind === "glitch" || e.kind === "swooper" || e.kind === "jelly") && dx > 6 && dx < 54 && Math.abs(dy) < 28) {
+      if ((h.onGround || lvl.swimMode) && e.y > h.y - 10) ctrl.wantJump = true;
     }
   }
 
-  // 4. Waypoint jumps
+  // Waypoint jumps
   if (wp && h.onGround) {
     var distWp = wp.x - heroCenterX;
-    if (wp.action === "jump" && distWp > -10 && distWp < 28) {
-      ctrl.wantJump = true;
-    }
+    if (wp.action === "jump" && distWp > -10 && distWp < 28) ctrl.wantJump = true;
   }
 
-  // 5. Ledge-edge leap across gaps
+  // Ledge-edge leap across gaps
   if (h.onGround && heroFootY < Level.GROUND_Y - 10) {
     var lookAheadX = heroCenterX + 14;
     var stillSupported = false;
@@ -324,21 +362,19 @@ function computeAiControls(state, dt) {
         }
       }
     }
-    if (!stillSupported && h.x < lvl.finishX - 45) {
-      ctrl.wantJump = true;
-    }
+    if (!stillSupported && h.x < lvl.finishX - 45) ctrl.wantJump = true;
   }
 
-  // 6. Mid-air double-jump if falling short of a high ledge on Stage 3 sky-islands
-  if (!h.onGround && h.vy > 70 && h.airJumpsLeft > 0 && h.y > 142 && lvl.stageIndex === 2) {
+  // Mid-air double-jump if dropping low on floating-letter stages
+  if (!h.onGround && !lvl.swimMode && h.vy > 70 && h.airJumpsLeft > 0 && h.y > 142 && (lvl.stageIndex === 2 || lvl.stageIndex === 5)) {
     ctrl.wantJump = true;
   }
 
-  // 7. Climb back onto platforms if on ground floor
+  // Climb back onto platforms if on ground floor
   if (h.onGround && heroFootY >= Level.GROUND_Y - 4 && h.x > 130 && h.x < lvl.finishX - 60) {
     for (var k = 0; k < lvl.platforms.length; k++) {
       var pf = lvl.platforms[k];
-      if (!pf.solid && pf.y < Level.GROUND_Y - 18 && pf.y >= Level.GROUND_Y - 68) {
+      if (!pf.solid && pf.y < Level.GROUND_Y - 18 && pf.y >= Level.GROUND_Y - 72) {
         if (heroCenterX + 20 >= pf.x && heroCenterX <= pf.x + pf.w - 6) {
           ctrl.wantJump = true;
           break;
@@ -347,13 +383,11 @@ function computeAiControls(state, dt) {
     }
   }
 
-  // 8. Jump onto finish podium
   if (h.onGround && heroFootY >= Level.GROUND_Y - 4 && heroCenterX > lvl.finishX - 96 && heroCenterX < lvl.finishX - 36) {
     ctrl.wantJump = true;
   }
 
-  // 9. Anti-stuck safeguard
-  if (h.stuckTimer > 0.45 && h.onGround) {
+  if (h.stuckTimer > 0.45 && (h.onGround || lvl.swimMode)) {
     ctrl.wantJump = true;
     h.stuckTimer = 0;
   }
@@ -367,13 +401,15 @@ function computeAiControls(state, dt) {
 function stepGame(state, rawDt) {
   var dt = Math.min(rawDt, 0.05);
   state.time += dt;
+  if (state.introTimer > 0) state.introTimer = Math.max(0, state.introTimer - dt);
 
-  // Drift clouds
   for (var c = 0; c < state.clouds.length; c++) {
     state.clouds[c].x -= state.clouds[c].speed * dt;
-    if (state.clouds[c].x + state.clouds[c].w < -20) {
-      state.clouds[c].x = 1260 + Math.random() * 140;
-    }
+    if (state.clouds[c].x + state.clouds[c].w < -20) state.clouds[c].x = 1260 + Math.random() * 140;
+  }
+  for (var b = 0; b < state.bubbles.length; b++) {
+    state.bubbles[b].y -= state.bubbles[b].speed * dt;
+    if (state.bubbles[b].y < 28) state.bubbles[b].y = Level.GROUND_Y - 4;
   }
 
   if (state.shakeTime > 0) state.shakeTime = Math.max(0, state.shakeTime - dt);
@@ -406,22 +442,30 @@ function stepGame(state, rawDt) {
   if (state.phase === "victory") {
     state.phaseTimer += dt;
     var hv = state.hero;
-    var podY = state.level.stageIndex === 2 ? 174 : (state.level.stageIndex === 3 ? 224 : 228);
-    hv.vy += GRAVITY * dt;
+    var podY = state.level.finishPodiumY;
+    hv.vy += GRAVITY * state.level.gravityScale * dt;
     hv.y += hv.vy * dt;
     if (hv.y + hv.h >= podY) {
       hv.y = podY - hv.h;
-      hv.vy = -175;
+      hv.vy = -170 * Math.sqrt(state.level.gravityScale);
       hv.onGround = true;
       if (Math.random() < 0.72) {
         spawnBurst(state, state.level.finishX + (Math.random() - 0.5) * 65, podY - 75 + Math.random() * 45,
           Math.random() < 0.5 ? "green" : "accent", 10);
       }
     }
-    if (state.phaseTimer > 2.9) {
+    if (state.phaseTimer > 2.8) {
       state.phase = "transition";
       state.phaseTimer = 0;
-      state.nextStageIndex = (state.stageIndex + 1) % Level.STAGE_COUNT;
+      if (state.randomMode) {
+        state.nextStageIndex = -1; // endless procedural mode!
+      } else if (state.stageIndex === Level.STAGE_COUNT - 1) {
+        state.nextStageIndex = -1; // bonus random stage after Stage 7!
+      } else if (state.stageIndex < 0) {
+        state.nextStageIndex = 0;  // loop back to 1-1 after bonus random stage!
+      } else {
+        state.nextStageIndex = state.stageIndex + 1;
+      }
     }
     return;
   }
@@ -439,7 +483,6 @@ function stepGame(state, rawDt) {
   if (h.dashCooldown > 0) h.dashCooldown = Math.max(0, h.dashCooldown - dt);
   if (state.input.jumpBuffer > 0) state.input.jumpBuffer = Math.max(0, state.input.jumpBuffer - dt);
 
-  // Update moving platforms FIRST so riding hero moves seamlessly with them
   for (var mi = 0; mi < lvl.movers.length; mi++) {
     var mv = lvl.movers[mi];
     mv.prevX = mv.x;
@@ -448,16 +491,11 @@ function stepGame(state, rawDt) {
     if (mv.x + mv.w > mv.maxX) { mv.x = mv.maxX - mv.w; mv.dir = -1; }
   }
 
-  // Update clock-hand pendulums
   for (var pi = 0; pi < lvl.pendulums.length; pi++) {
     lvl.pendulums[pi].angle += lvl.pendulums[pi].angularSpeed * dt;
   }
 
-  // Gather controls (Manual Player vs Auto-AI)
-  var moveDir = 0;
-  var wantJump = false;
-  var wantDash = false;
-
+  var moveDir = 0, wantJump = false, wantDash = false;
   if (state.manualMode) {
     if (state.input.left) moveDir -= 1;
     if (state.input.right) moveDir += 1;
@@ -480,8 +518,9 @@ function stepGame(state, rawDt) {
     spawnPopup(state, h.x + 8, h.y - 8, "DASH!", "cyan");
   }
 
-  var targetSpeed = (h.dashTimer > 0 ? DASH_SPEED : RUN_SPEED) * (moveDir !== 0 ? moveDir : (h.dashTimer > 0 ? h.facing : 0));
-  var accel = h.onGround ? 16 : 10;
+  var baseSpeed = lvl.swimMode ? RUN_SPEED * 0.92 : RUN_SPEED;
+  var targetSpeed = (h.dashTimer > 0 ? DASH_SPEED : baseSpeed) * (moveDir !== 0 ? moveDir : (h.dashTimer > 0 ? h.facing : 0));
+  var accel = h.onGround ? 16 : (lvl.swimMode ? 8 : 10);
   h.vx += (targetSpeed - h.vx) * Math.min(1, accel * dt);
   if (moveDir !== 0) h.facing = moveDir;
 
@@ -493,17 +532,23 @@ function stepGame(state, rawDt) {
     h.coyoteTime = Math.max(0, h.coyoteTime - dt);
   }
 
-  // Ground jump / Coyote jump / Double jump!
+  // Biome-adapted Jump / Swim / Double-Jump!
   if (wantJump && h.jumpCooldown <= 0) {
-    if (h.coyoteTime > 0) {
-      h.vy = JUMP_VEL;
+    if (lvl.swimMode) {
+      h.vy = SWIM_KICK_VEL;
+      h.onGround = false;
+      h.jumpCooldown = 0.18;
+      state.input.jumpBuffer = 0;
+      spawnBurst(state, h.x + h.w * 0.5, h.y + h.h, "cyan", 5);
+    } else if (h.coyoteTime > 0) {
+      h.vy = JUMP_VEL * (lvl.gravityScale < 0.7 ? 0.82 : 1.0);
       h.onGround = false;
       h.coyoteTime = 0;
       h.jumpCooldown = 0.14;
       state.input.jumpBuffer = 0;
       spawnDust(state, h.x + h.w * 0.5, h.y + h.h, 5);
     } else if (h.airJumpsLeft > 0) {
-      h.vy = DOUBLE_JUMP_VEL;
+      h.vy = DOUBLE_JUMP_VEL * (lvl.gravityScale < 0.7 ? 0.84 : 1.0);
       h.airJumpsLeft--;
       h.jumpCooldown = 0.16;
       state.input.jumpBuffer = 0;
@@ -511,28 +556,33 @@ function stepGame(state, rawDt) {
     }
   }
 
-  // Variable jump height cut when player releases Space early
   if (state.manualMode && state.input.jumpCut) {
     state.input.jumpCut = false;
-    if (h.vy < -110) h.vy *= 0.52;
+    if (!lvl.swimMode && h.vy < -110) h.vy *= 0.52;
   }
 
-  // Physics integration
+  // Underwater rising bubble geysers gently lift the hero!
+  for (var bs = 0; bs < lvl.bubbleStreams.length; bs++) {
+    var stream = lvl.bubbleStreams[bs];
+    if (h.x + h.w > stream.x && h.x < stream.x + stream.w && h.y > 54) {
+      h.vy = Math.max(-210, h.vy - 520 * dt);
+    }
+  }
+
   var prevBottom = h.y + h.h;
-  var grav = h.dashTimer > 0 ? GRAVITY * 0.28 : GRAVITY;
-  h.vy = Math.min(490, h.vy + grav * dt);
+  var effGrav = GRAVITY * lvl.gravityScale * (h.dashTimer > 0 ? 0.28 : 1.0);
+  var maxFall = lvl.swimMode ? 170 : (lvl.gravityScale < 0.7 ? 290 : 490);
+  h.vy = Math.min(maxFall, h.vy + effGrav * dt);
   h.x += h.vx * dt;
   h.y += h.vy * dt;
 
-  // World bounds & Boss Arena barrier (finish flag stays locked until Chrono-Beetle falls!)
+  // Ceiling clamp (prevents swimming/floating above HUD)
+  if (h.y < 28) { h.y = 28; if (h.vy < 0) h.vy = 0; }
   if (h.x < 10) h.x = 10;
   var maxHeroX = lvl.worldWidth - h.w - 10;
-  if (lvl.hasBoss && lvl.boss && lvl.boss.alive) {
-    maxHeroX = Math.min(maxHeroX, 1272 - h.w);
-  }
+  if (lvl.hasBoss && lvl.boss && lvl.boss.alive) maxHeroX = Math.min(maxHeroX, 1272 - h.w);
   if (h.x > maxHeroX) h.x = maxHeroX;
 
-  // Platform landing (static platforms + moving platforms)
   var wasOnGround = h.onGround;
   h.onGround = false;
   if (h.vy >= 0) {
@@ -555,7 +605,7 @@ function stepGame(state, rawDt) {
         if (h.x + h.w - 3 > mvp.x && h.x + 3 < mvp.x + mvp.w) {
           if (prevBottom <= mvp.y + 7 && newBottom >= mvp.y) {
             h.y = mvp.y - h.h;
-            h.x += (mvp.x - mvp.prevX); // carry hero along with moving platform!
+            h.x += (mvp.x - mvp.prevX);
             h.vy = 0;
             h.onGround = true;
             if (!wasOnGround) spawnDust(state, h.x + h.w * 0.5, mvp.y, 4);
@@ -566,13 +616,11 @@ function stepGame(state, rawDt) {
     }
   }
 
-  // Stuck detector (AI only)
   if (!state.manualMode) {
     if (Math.abs(h.x - h.lastX) < 1.2) h.stuckTimer += dt;
     else { h.stuckTimer = 0; h.lastX = h.x; }
   }
 
-  // Running animation & afterimages
   if (h.onGround && Math.abs(h.vx) > 20) {
     h.animTimer += dt * (h.dashTimer > 0 ? 16 : 10);
     if (Math.random() < 0.16) spawnDust(state, h.x + 4, h.y + h.h, 1);
@@ -589,7 +637,7 @@ function stepGame(state, rawDt) {
     if (sp.cooldown > 0) sp.cooldown = Math.max(0, sp.cooldown - dt);
     if (rectsOverlap(h.x + 2, h.y + h.h - 8, h.w - 4, 10, sp.x - 2, sp.y - 2, sp.w + 4, sp.h + 4)) {
       if (h.vy >= -20) {
-        h.vy = SPRING_VEL;
+        h.vy = SPRING_VEL * (lvl.gravityScale < 0.7 ? 0.78 : 1.0);
         h.onGround = false;
         h.airJumpsLeft = 1;
         sp.cooldown = 0.35;
@@ -599,7 +647,7 @@ function stepGame(state, rawDt) {
     }
   }
 
-  // Turbo Boost Chevron Pads
+  // Turbo Boost Pads
   for (var bp = 0; bp < lvl.boostPads.length; bp++) {
     var pad = lvl.boostPads[bp];
     if (pad.cooldown > 0) pad.cooldown = Math.max(0, pad.cooldown - dt);
@@ -613,7 +661,7 @@ function stepGame(state, rawDt) {
     }
   }
 
-  // Collectible package gems
+  // Gems
   for (var g = 0; g < lvl.gems.length; g++) {
     var gem = lvl.gems[g];
     if (gem.collected) continue;
@@ -626,20 +674,18 @@ function stepGame(state, rawDt) {
     }
   }
 
-  // Light up OMARCHY letters as the runner passes/conquers each one
+  // Light up OMARCHY letters
   for (var li = 0; li < lvl.letters.length; li++) {
     var lt = lvl.letters[li];
     var lk = lt.ch.toLowerCase();
     if (!state.litLetters[lk] && (h.x + h.w * 0.5) >= lt.x + lt.w * 0.35) {
       state.litLetters[lk] = true;
-      spawnBurst(state, lt.x + lt.w * 0.5, 152, "green", 6);
+      spawnBurst(state, lt.x + lt.w * 0.5, lt.topY || 152, "green", 6);
     }
   }
 
-  // Pendulum collisions
   updatePendulumCollisions(state);
-
-  // Enemies & Stage 4 Boss
+  updateStalactites(state, dt);
   updateEnemies(state, dt);
   if (lvl.hasBoss && lvl.boss) updateBoss(state, dt);
 
@@ -647,7 +693,6 @@ function stepGame(state, rawDt) {
   if (lvl.hasChaser) {
     var ch = state.chaser;
     ch.angle += dt * 4.4;
-    // In Stage 4 Boss Arena, park the giant clock menacingly on the left wall of the arena!
     if (lvl.hasBoss && h.x >= lvl.boss.arenaStartX - 30) {
       var parkX = lvl.boss.arenaStartX - 42;
       ch.x += (parkX - ch.x) * Math.min(1, 3 * dt);
@@ -664,7 +709,7 @@ function stepGame(state, rawDt) {
       if (h.invulnTimer <= 0 && (h.x - ch.x) < ch.radius - 6) {
         h.invulnTimer = 1.1;
         h.dashTimer = 0.65;
-        h.vy = -210;
+        h.vy = -190;
         ch.x -= 48;
         triggerShake(state, 4, 0.22);
         spawnBurst(state, h.x, h.y + 12, "yellow", 12);
@@ -673,32 +718,74 @@ function stepGame(state, rawDt) {
     }
   }
 
-  // Finish flag check (unlocked once boss is defeated in Stage 4)
+  // Finish flag check
   var finishUnlocked = !lvl.hasBoss || !lvl.boss || !lvl.boss.alive;
   if (finishUnlocked && h.x + h.w >= lvl.finishX) {
     state.phase = "victory";
     state.phaseTimer = 0;
-    var best = state.bestTimes[lvl.code];
+    var scoreKey = lvl.stageIndex < 0 ? ("RND-" + lvl.randomSeed) : lvl.code;
+    var best = state.bestTimes[scoreKey];
     if (!best || state.runTime < best) {
-      state.bestTimes[lvl.code] = state.runTime;
+      state.bestTimes[scoreKey] = Math.round(state.runTime * 100) / 100;
+      state.newRecordFlag = true;
+      state.newRecordEvent = { code: scoreKey, time: state.bestTimes[scoreKey] };
     }
     var allL = ["o", "m", "a", "r", "c", "h", "y"];
     for (var L = 0; L < allL.length; L++) state.litLetters[allL[L]] = true;
     triggerShake(state, 4, 0.26);
-    spawnBurst(state, lvl.finishX, 175, "green", 26);
-    spawnBurst(state, lvl.finishX, 155, "accent", 20);
-    spawnPopup(state, lvl.finishX - 24, 146, "STAGE CLEAR!", "green");
+    spawnBurst(state, lvl.finishX, lvl.finishPodiumY - 45, "green", 26);
+    spawnBurst(state, lvl.finishX, lvl.finishPodiumY - 65, "accent", 20);
+    spawnPopup(state, lvl.finishX - 24, lvl.finishPodiumY - 76, state.newRecordFlag ? "NEW RECORD!" : "STAGE CLEAR!", "green");
   }
 
-  // Smooth camera tracking
+  // Camera tracking
   var desiredCam = h.x - state.viewW * 0.36;
   if (lvl.hasBoss && lvl.boss && lvl.boss.alive && h.x >= lvl.boss.arenaStartX - 30) {
-    // Frame the entire Chrono-Beetle Boss Arena cleanly!
     desiredCam = Math.max(desiredCam, lvl.boss.arenaStartX - 24);
   }
   var maxCam = Math.max(0, lvl.worldWidth - state.viewW);
   desiredCam = Math.max(0, Math.min(maxCam, desiredCam));
   state.cameraX += (desiredCam - state.cameraX) * Math.min(1, 6.5 * dt);
+}
+
+function updateStalactites(state, dt) {
+  var h = state.hero;
+  var sts = state.level.stalactites;
+  for (var i = 0; i < sts.length; i++) {
+    var st = sts[i];
+    if (st.state === "hang") {
+      if (Math.abs((h.x + h.w * 0.5) - (st.x + st.w * 0.5)) < 48 && h.y > st.y) {
+        st.state = "shake";
+        st.timer = 0.42;
+      }
+    } else if (st.state === "shake") {
+      st.timer -= dt;
+      if (st.timer <= 0) {
+        st.state = "fall";
+        st.vy = 20;
+      }
+    } else if (st.state === "fall") {
+      st.vy = Math.min(340, st.vy + 680 * dt);
+      st.y += st.vy * dt;
+      if (h.invulnTimer <= 0 && rectsOverlap(h.x + 3, h.y + 2, h.w - 6, h.h - 4, st.x + 1, st.y, st.w - 2, st.h)) {
+        hurtHero(state, "CRACK!");
+        st.state = "respawn";
+        st.timer = 2.6;
+        spawnBurst(state, st.x + 6, st.y + 12, "muted", 8);
+      } else if (st.y + st.h >= Level.GROUND_Y) {
+        spawnBurst(state, st.x + 6, Level.GROUND_Y - 4, "muted", 8);
+        st.state = "respawn";
+        st.timer = 2.6;
+      }
+    } else if (st.state === "respawn") {
+      st.timer -= dt;
+      if (st.timer <= 0) {
+        st.y = st.baseY;
+        st.vy = 0;
+        st.state = "hang";
+      }
+    }
+  }
 }
 
 function updatePendulumCollisions(state) {
@@ -722,7 +809,7 @@ function updatePendulumCollisions(state) {
 function hurtHero(state, label) {
   var h = state.hero;
   h.invulnTimer = 1.15;
-  h.vy = -195;
+  h.vy = -185;
   h.dashTimer = 0.35;
   state.comboCount = 0;
   triggerShake(state, 3.5, 0.2);
@@ -743,9 +830,43 @@ function updateEnemies(state, dt) {
       e.x += e.vx * dt;
       if (e.x < e.minX) { e.x = e.minX; e.vx = Math.abs(e.speed); }
       if (e.x + e.w > e.maxX) { e.x = e.maxX - e.w; e.vx = -Math.abs(e.speed); }
-    } else if (e.kind === "glitch") {
+    } else if (e.kind === "glitch" || e.kind === "jelly") {
       e.y = e.baseY + Math.sin(state.time * e.freq + e.phase) * e.amp;
-      e.x = e.baseX + Math.cos(state.time * 1.6 + e.phase) * 8;
+      e.x = e.baseX + Math.cos(state.time * 1.5 + e.phase) * (e.kind === "jelly" ? 10 : 8);
+    } else if (e.kind === "anchor") {
+      // Periodic plunge & slow winch cycle
+      var cyc = (state.time * 1.15 + e.phase) % 4.0;
+      if (cyc < 1.2) {
+        e.y = e.topY;
+      } else if (cyc < 1.65) {
+        var tDrop = (cyc - 1.2) / 0.45;
+        e.y = e.topY + (e.dropY - e.topY) * (tDrop * tDrop);
+      } else if (cyc < 2.25) {
+        e.y = e.dropY;
+      } else {
+        var tUp = (cyc - 2.25) / 1.75;
+        e.y = e.dropY - (e.dropY - e.topY) * tUp;
+      }
+    } else if (e.kind === "meteor") {
+      e.x += e.vx * dt;
+      e.y = e.baseY + Math.sin(state.time * 4 + e.minX) * 6;
+      if (e.x < e.minX) e.x = e.maxX;
+      if (Math.random() < 0.3) {
+        state.particles.push({
+          x: e.x + e.w, y: e.y + 8, vx: 22, vy: (Math.random() - 0.5) * 18,
+          size: 2, life: 0.25, maxLife: 0.25, colorKey: "yellow", gravity: 0
+        });
+      }
+    } else if (e.kind === "sat") {
+      var sc = (state.time + e.phase) % 3.6;
+      e.warning = (sc >= 1.9 && sc < 2.5);
+      e.firing = (sc >= 2.5 && sc < 3.15);
+      if (e.firing && h.invulnTimer <= 0) {
+        var bx = e.x + e.w * 0.5 - 4;
+        if (rectsOverlap(h.x + 3, h.y + 2, h.w - 6, h.h - 4, bx, e.y + e.h, 8, Level.GROUND_Y - (e.y + e.h))) {
+          hurtHero(state, "ZAP!");
+        }
+      }
     } else if (e.kind === "slime") {
       e.x += e.vx * dt;
       if (e.x < e.minX) { e.x = e.minX; e.vx = Math.abs(e.speed); }
@@ -780,18 +901,12 @@ function updateEnemies(state, dt) {
       var distHero = (e.x + e.w * 0.5) - (h.x + h.w * 0.5);
       if (e.state === "hover") {
         e.y = e.baseY + Math.sin(state.time * 3 + e.baseX) * 6;
-        if (distHero > -20 && distHero < 145) {
-          e.state = "dive";
-          e.vx = -52;
-          e.vy = 148;
-        }
+        if (distHero > -20 && distHero < 145) { e.state = "dive"; e.vx = -52; e.vy = 148; }
       } else if (e.state === "dive") {
         e.x += e.vx * dt;
         e.y += e.vy * dt;
-        e.vy -= 170 * dt; // swooping curve!
-        if (e.y < e.baseY - 4 || e.vy < -95) {
-          e.state = "recover";
-        }
+        e.vy -= 170 * dt;
+        if (e.y < e.baseY - 4 || e.vy < -95) e.state = "recover";
       } else {
         e.x += (e.baseX - e.x) * Math.min(1, 2.5 * dt);
         e.y += (e.baseY - e.y) * Math.min(1, 3.0 * dt);
@@ -802,28 +917,28 @@ function updateEnemies(state, dt) {
     // Hero vs Enemy collision
     if (rectsOverlap(h.x + 3, h.y + 2, h.w - 6, h.h - 2, e.x + 2, e.y + 2, e.w - 4, e.h - 4)) {
       var isStomp = (h.vy > 15) && ((h.y + h.h) < (e.y + e.h * 0.72));
-      var isDashSmash = h.dashTimer > 0 && (e.kind === "bug" || e.kind === "glitch" || e.kind === "slime");
+      var stompable = (e.kind === "bug" || e.kind === "glitch" || e.kind === "slime" || e.kind === "swooper" || e.kind === "jelly");
+      var isDashSmash = h.dashTimer > 0 && stompable;
 
-      if (e.kind === "saw") {
-        // Kernel-Panic sawblade is always lethal (must jump over!)
-        if (h.invulnTimer <= 0) hurtHero(state, "PANIC!");
-      } else if ((isStomp || isDashSmash) && (e.kind === "bug" || e.kind === "glitch" || e.kind === "slime" || e.kind === "swooper")) {
+      if (e.kind === "saw" || e.kind === "anchor" || e.kind === "meteor" || e.kind === "sat") {
+        if (h.invulnTimer <= 0) hurtHero(state, e.kind === "saw" ? "PANIC!" : (e.kind === "anchor" ? "SUNK!" : "IMPACT!"));
+      } else if ((isStomp || isDashSmash) && stompable) {
         e.alive = false;
         state.bugsSquashed++;
         state.comboCount++;
         if (isStomp) {
-          h.vy = STOMP_VEL;
+          h.vy = STOMP_VEL * (state.level.gravityScale < 0.7 ? 0.75 : 1.0);
           h.onGround = false;
           h.airJumpsLeft = 1;
         }
         triggerShake(state, 3, 0.16);
-        var burstCol = e.kind === "slime" ? "green" : (e.kind === "glitch" ? "magenta" : (e.kind === "swooper" ? "yellow" : "red"));
+        var burstCol = e.kind === "slime" ? "green" : (e.kind === "glitch" || e.kind === "jelly" ? "magenta" : (e.kind === "swooper" ? "yellow" : "red"));
         var msg = state.comboCount >= 2 ? (state.comboCount + "x COMBO!") :
-                  (e.kind === "slime" ? "MEM FREED!" : (e.kind === "glitch" ? "PATCHED!" : (e.kind === "swooper" ? "TIMEOUT!" : "BUG FIXED!")));
+                  (e.kind === "slime" ? "MEM FREED!" : (e.kind === "jelly" ? "DE-GLITCHED!" : (e.kind === "glitch" ? "PATCHED!" : (e.kind === "swooper" ? "TIMEOUT!" : "BUG FIXED!"))));
         spawnBurst(state, e.x + e.w * 0.5, e.y + e.h * 0.5, burstCol, 14);
         spawnPopup(state, e.x, e.y - 6, msg, "green");
       } else if (isStomp && e.kind === "clock") {
-        h.vy = STOMP_VEL * 1.12;
+        h.vy = STOMP_VEL * 1.1;
         h.onGround = false;
         h.airJumpsLeft = 1;
         h.dashTimer = 0.4;
@@ -844,11 +959,8 @@ function updateBoss(state, dt) {
 
   b.anim += dt * 7;
   if (b.hurtTimer > 0) b.hurtTimer = Math.max(0, b.hurtTimer - dt);
-
-  // Only engage once hero nears the Boss Arena
   if (h.x < b.arenaStartX - 90) return;
 
-  // Boss patrol & hops
   var enraged = (b.hp === 1) ? 1.35 : (b.hp === 2 ? 1.15 : 1.0);
   b.x += b.vx * enraged * dt;
   if (b.x < b.minX) { b.x = b.minX; b.vx = Math.abs(b.vx); }
@@ -864,7 +976,6 @@ function updateBoss(state, dt) {
   b.y += b.vy * dt;
   if (b.y + b.h > Level.GROUND_Y) { b.y = Level.GROUND_Y - b.h; b.vy = 0; }
 
-  // Hero vs Chrono-Beetle Boss collision
   if (rectsOverlap(h.x + 2, h.y + 2, h.w - 4, h.h - 2, b.x + 3, b.y + 2, b.w - 6, b.h - 2)) {
     var isStomp = (h.vy > 10) && ((h.y + h.h) < (b.y + b.h * 0.62));
     if (isStomp && b.hurtTimer <= 0) {
@@ -942,7 +1053,7 @@ function formatClock(sec) {
 }
 
 // =============================================================================
-// RENDERER (Crisp Retro Pixel-Art Canvas, Theme-Adaptive across all 4 Stages)
+// RENDERER (Theme-Adaptive Retro Pixel Art across all 7 Biomes + Random!)
 // =============================================================================
 function renderGame(ctx, width, height, state, pal) {
   if (width <= 0 || height <= 0) return;
@@ -955,7 +1066,7 @@ function renderGame(ctx, width, height, state, pal) {
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
-  // 1. Sky backdrop gradient
+  // Sky backdrop gradient
   var skyGrad = ctx.createLinearGradient(0, 0, 0, height);
   skyGrad.addColorStop(0, pal.darkerBg);
   skyGrad.addColorStop(0.75, pal.bg);
@@ -971,16 +1082,17 @@ function renderGame(ctx, width, height, state, pal) {
     shakeY = (Math.random() - 0.5) * state.shakeMag * 2;
   }
 
-  // 2. Stage-themed parallax backdrop
   drawBackdrop(ctx, state, pal, viewW);
 
-  // World-space transform
   ctx.save();
   ctx.translate(Math.round(-state.cameraX + shakeX), Math.round(shakeY));
 
   drawGround(ctx, state, pal);
+  drawBubbleStreams(ctx, state, pal);
+  drawCrystals(ctx, state, pal);
   drawLevelBlocks(ctx, state, pal);
   drawMovers(ctx, state, pal);
+  drawStalactites(ctx, state, pal);
   drawFinishBeacon(ctx, state, pal);
   drawSpringsAndBoosts(ctx, state, pal);
   drawPendulums(ctx, state, pal);
@@ -993,10 +1105,12 @@ function renderGame(ctx, width, height, state, pal) {
 
   ctx.restore();
 
-  // Top Arcade HUD + Boss HP Bar + Playable Mode Hint Strip
   drawHud(ctx, state, pal, viewW);
   if (state.level.hasBoss && state.level.boss && state.level.boss.alive && state.hero.x >= state.level.boss.arenaStartX - 60) {
     drawBossHealthBar(ctx, state, pal, viewW);
+  }
+  if (state.introTimer > 0 && state.phase === "running") {
+    drawStageIntroCard(ctx, state, pal, viewW);
   }
   if (state.manualMode) {
     drawPlayHintBar(ctx, pal, viewW);
@@ -1007,9 +1121,7 @@ function renderGame(ctx, width, height, state, pal) {
 
   // Subtle retro scanlines
   ctx.fillStyle = pal.isLight ? "rgba(0,0,0,0.022)" : "rgba(0,0,0,0.075)";
-  for (var sl = 0; sl < Level.WORLD_HEIGHT; sl += 4) {
-    ctx.fillRect(0, sl, viewW, 1);
-  }
+  for (var sl = 0; sl < Level.WORLD_HEIGHT; sl += 4) ctx.fillRect(0, sl, viewW, 1);
 
   if (state.fadeAlpha > 0.01) {
     ctx.globalAlpha = Math.max(0, Math.min(1, state.fadeAlpha));
@@ -1024,30 +1136,32 @@ function renderGame(ctx, width, height, state, pal) {
 function drawBackdrop(ctx, state, pal, viewW) {
   var style = state.level.backdropStyle;
 
-  if (!pal.isLight) {
+  // Stars (dark themes everywhere, and ALWAYS in Space!)
+  if (!pal.isLight || style === "space") {
     for (var i = 0; i < state.stars.length; i++) {
       var st = state.stars[i];
-      var sx = ((st.x - state.cameraX * 0.12) % (viewW + 40) + (viewW + 40)) % (viewW + 40) - 20;
-      var tw = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(state.time * 2.5 + st.phase));
-      ctx.globalAlpha = tw;
-      ctx.fillStyle = (i % 7 === 0) ? pal.accent : pal.fg;
+      var sx = ((st.x - state.cameraX * (style === "space" ? 0.16 : 0.12)) % (viewW + 40) + (viewW + 40)) % (viewW + 40) - 20;
+      var tw = 0.35 + 0.6 * (0.5 + 0.5 * Math.sin(state.time * 2.5 + st.phase));
+      ctx.globalAlpha = style === "space" ? tw : tw * 0.85;
+      ctx.fillStyle = (i % 7 === 0) ? pal.accent : (i % 11 === 0 ? pal.cyan : pal.fg);
       ctx.fillRect(Math.round(sx), st.y, st.size, st.size);
     }
     ctx.globalAlpha = 1;
   }
 
-  // Pixel clouds (bright white in light mode, subtle dusk clouds in dark mode)
-  ctx.globalAlpha = pal.isLight ? 0.75 : (style === "skyislands" ? 0.24 : 0.15);
-  ctx.fillStyle = pal.isLight ? "#ffffff" : pal.muted;
-  for (var c = 0; c < state.clouds.length; c++) {
-    var cl = state.clouds[c];
-    var cx = ((cl.x - state.cameraX * 0.18) % (viewW + 160) + (viewW + 160)) % (viewW + 160) - 80;
-    ctx.fillRect(Math.round(cx), cl.y, cl.w, 8);
-    ctx.fillRect(Math.round(cx + 8), cl.y - 6, cl.w - 16, 6);
+  // Clouds (skip underwater, space, cavern)
+  if (style !== "underwater" && style !== "space" && style !== "cavern") {
+    ctx.globalAlpha = pal.isLight ? 0.75 : (style === "skyislands" ? 0.24 : 0.15);
+    ctx.fillStyle = pal.isLight ? "#ffffff" : pal.muted;
+    for (var c = 0; c < state.clouds.length; c++) {
+      var cl = state.clouds[c];
+      var cx = ((cl.x - state.cameraX * 0.18) % (viewW + 160) + (viewW + 160)) % (viewW + 160) - 80;
+      ctx.fillRect(Math.round(cx), cl.y, cl.w, 8);
+      ctx.fillRect(Math.round(cx + 8), cl.y - 6, cl.w - 16, 6);
+    }
+    ctx.globalAlpha = 1;
   }
-  ctx.globalAlpha = 1;
 
-  // Stage-specific distant silhouette!
   if (style === "skyline") {
     ctx.fillStyle = pal.lightBg;
     ctx.globalAlpha = pal.isLight ? 0.55 : 0.45;
@@ -1068,7 +1182,6 @@ function drawBackdrop(ctx, state, pal, viewW) {
     }
     ctx.globalAlpha = 1;
   } else if (style === "citadel") {
-    // Distant fortress battlements & arches
     ctx.fillStyle = pal.lightBg;
     ctx.globalAlpha = pal.isLight ? 0.5 : 0.4;
     var cStep = 84;
@@ -1082,26 +1195,18 @@ function drawBackdrop(ctx, state, pal, viewW) {
     }
     ctx.globalAlpha = 1;
   } else if (style === "skyislands") {
-    // Subtle retro synth/compile horizon grid at the bottom!
     ctx.strokeStyle = pal.accent;
     ctx.globalAlpha = pal.isLight ? 0.16 : 0.18;
     ctx.lineWidth = 1;
     for (var gy = 186; gy < Level.GROUND_Y; gy += 14) {
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.lineTo(viewW, gy);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(viewW, gy); ctx.stroke();
     }
     var gOff = -(state.cameraX * 0.35) % 32;
     for (var gx = gOff - 32; gx < viewW + 32; gx += 32) {
-      ctx.beginPath();
-      ctx.moveTo(gx, 186);
-      ctx.lineTo(gx, Level.GROUND_Y);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(gx, 186); ctx.lineTo(gx, Level.GROUND_Y); ctx.stroke();
     }
     ctx.globalAlpha = 1;
   } else if (style === "clockwork") {
-    // Giant slow-turning clockwork gears in the background!
     var gears = [
       { x: 120, y: 120, r: 44, spd: 0.4 },
       { x: 260, y: 184, r: 58, spd: -0.3 },
@@ -1113,19 +1218,128 @@ function drawBackdrop(ctx, state, pal, viewW) {
       var gr = gears[gi];
       var gx2 = ((gr.x - state.cameraX * 0.18) % (viewW + 120) + (viewW + 120)) % (viewW + 120) - 60;
       ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.arc(gx2, gr.y, gr.r, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.beginPath(); ctx.arc(gx2, gr.y, gr.r, 0, Math.PI * 2); ctx.stroke();
       ctx.lineWidth = 2;
       for (var sp = 0; sp < 8; sp++) {
         var ang = state.time * gr.spd + (sp / 8) * Math.PI * 2;
-        ctx.beginPath();
-        ctx.moveTo(gx2, gr.y);
-        ctx.lineTo(gx2 + Math.cos(ang) * (gr.r + 7), gr.y + Math.sin(ang) * (gr.r + 7));
-        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(gx2, gr.y); ctx.lineTo(gx2 + Math.cos(ang) * (gr.r + 7), gr.y + Math.sin(ang) * (gr.r + 7)); ctx.stroke();
       }
     }
     ctx.globalAlpha = 1;
+  } else if (style === "underwater") {
+    // Ocean cyan tint + shimmering caustic light shafts + drifting bubbles!
+    ctx.fillStyle = pal.cyan;
+    ctx.globalAlpha = pal.isLight ? 0.12 : 0.10;
+    ctx.fillRect(0, 24, viewW, Level.GROUND_Y - 24);
+    for (var ray = 0; ray < 6; ray++) {
+      var rx = ((ray * 110 + 30 - state.cameraX * 0.15) % (viewW + 110) + (viewW + 110)) % (viewW + 110) - 40;
+      ctx.globalAlpha = 0.07 + 0.04 * Math.sin(state.time * 1.8 + ray);
+      ctx.fillStyle = pal.brightCyan;
+      ctx.beginPath();
+      ctx.moveTo(rx, 24);
+      ctx.lineTo(rx + 28, 24);
+      ctx.lineTo(rx + 64, Level.GROUND_Y);
+      ctx.lineTo(rx + 18, Level.GROUND_Y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Animated wave ribbon under the HUD
+    ctx.fillStyle = pal.brightCyan;
+    ctx.globalAlpha = 0.35;
+    for (var wx = 0; wx < viewW; wx += 12) {
+      var wy = 26 + Math.round(Math.sin(state.time * 3 + wx * 0.08) * 2);
+      ctx.fillRect(wx, wy, 10, 3);
+    }
+    // Floating ambient bubbles
+    ctx.strokeStyle = pal.brightCyan;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.45;
+    for (var bi = 0; bi < state.bubbles.length; bi++) {
+      var bb = state.bubbles[bi];
+      var bbx = ((bb.x - state.cameraX * 0.25) % (viewW + 40) + (viewW + 40)) % (viewW + 40) - 20;
+      ctx.strokeRect(Math.round(bbx + Math.sin(state.time * 2 + bb.phase) * 3), Math.round(bb.y), bb.r, bb.r);
+    }
+    ctx.globalAlpha = 1;
+  } else if (style === "space") {
+    // Glowing ringed pixel planet + distant nebula ribbon
+    var px = Math.round(viewW * 0.72 - (state.cameraX * 0.05) % 90);
+    var py = 74;
+    ctx.fillStyle = pal.magenta;
+    ctx.globalAlpha = pal.isLight ? 0.14 : 0.12;
+    ctx.fillRect(0, 62, viewW, 38);
+    ctx.globalAlpha = pal.isLight ? 0.45 : 0.38;
+    ctx.fillStyle = pal.accent;
+    ctx.beginPath(); ctx.arc(px, py, 24, 0, Math.PI * 2); ctx.fill();
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(-0.22);
+    ctx.scale(1, 0.26);
+    ctx.strokeStyle = pal.brightYellow;
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(0, 0, 42, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  } else if (style === "cavern") {
+    // Jagged subterranean cave ceiling & distant stone pillars!
+    ctx.fillStyle = pal.darkerBg;
+    ctx.globalAlpha = 0.92;
+    ctx.fillRect(0, 24, viewW, 12);
+    var rStep = 28;
+    var rOff = -(state.cameraX * 0.4) % rStep;
+    for (var rx2 = rOff - rStep; rx2 < viewW + rStep; rx2 += rStep) {
+      var rh = 10 + (Math.abs(Math.floor((rx2 - rOff) / rStep)) * 7) % 14;
+      ctx.fillRect(Math.round(rx2), 34, 18, rh);
+    }
+    ctx.fillStyle = pal.lightBg;
+    ctx.globalAlpha = pal.isLight ? 0.35 : 0.25;
+    var pStep = 110;
+    var pOff = -(state.cameraX * 0.22) % pStep;
+    for (var px2 = pOff - pStep; px2 < viewW + pStep; px2 += pStep) {
+      ctx.fillRect(Math.round(px2), 40, 22, Level.GROUND_Y - 40);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawBubbleStreams(ctx, state, pal) {
+  var streams = state.level.bubbleStreams;
+  if (!streams || streams.length === 0) return;
+  for (var i = 0; i < streams.length; i++) {
+    var s = streams[i];
+    ctx.fillStyle = pal.brightCyan;
+    ctx.globalAlpha = 0.14;
+    ctx.fillRect(s.x, 42, s.w, Level.GROUND_Y - 42);
+    ctx.globalAlpha = 0.72;
+    for (var k = 0; k < 7; k++) {
+      var by = Level.GROUND_Y - ((state.time * 58 + k * 30 + s.phase * 40) % (Level.GROUND_Y - 44));
+      var bx = s.x + 4 + ((k * 7) % (s.w - 8)) + Math.sin(state.time * 4 + k) * 2;
+      ctx.fillRect(Math.round(bx), Math.round(by), 3, 3);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawCrystals(ctx, state, pal) {
+  var crs = state.level.crystals;
+  if (!crs || crs.length === 0) return;
+  for (var i = 0; i < crs.length; i++) {
+    Sprites.drawSprite(ctx, Sprites.CRYSTAL_1, crs[i].x, crs[i].y, 2, pal, false);
+  }
+}
+
+function drawStalactites(ctx, state, pal) {
+  var sts = state.level.stalactites;
+  if (!sts || sts.length === 0) return;
+  for (var i = 0; i < sts.length; i++) {
+    var st = sts[i];
+    if (st.state === "respawn") continue;
+    var jx = st.state === "shake" ? Math.round(Math.sin(state.time * 55) * 2) : 0;
+    var x = Math.round(st.x + jx);
+    var y = Math.round(st.y);
+    ctx.fillStyle = st.state === "shake" || st.state === "fall" ? pal.brightRed : pal.muted;
+    ctx.fillRect(x, y, 12, 8);
+    ctx.fillRect(x + 2, y + 8, 8, 8);
+    ctx.fillRect(x + 4, y + 16, 4, 8);
   }
 }
 
@@ -1133,14 +1347,12 @@ function drawGround(ctx, state, pal) {
   var w = state.level.worldWidth;
   ctx.fillStyle = pal.darkBg;
   ctx.fillRect(0, Level.GROUND_Y, w, Level.WORLD_HEIGHT - Level.GROUND_Y);
-
   ctx.fillStyle = pal.muted;
   ctx.fillRect(0, Level.GROUND_Y, w, 3);
-  ctx.fillStyle = pal.accent;
+  ctx.fillStyle = state.level.backdropStyle === "underwater" ? pal.brightCyan : pal.accent;
   ctx.globalAlpha = 0.55;
   ctx.fillRect(0, Level.GROUND_Y, w, 1);
   ctx.globalAlpha = 1;
-
   ctx.fillStyle = pal.lightBg;
   for (var x = 0; x < w; x += 24) {
     ctx.fillRect(x + 2, Level.GROUND_Y + 6, 20, 8);
@@ -1150,7 +1362,6 @@ function drawGround(ctx, state, pal) {
 
 function drawLevelBlocks(ctx, state, pal) {
   var blocks = state.level.blocks;
-
   for (var i = 0; i < blocks.length; i++) {
     var b = blocks[i];
     var isLit = b.letter && b.letter.length === 1 && !!state.litLetters[b.letter];
@@ -1167,12 +1378,8 @@ function drawLevelBlocks(ctx, state, pal) {
 
     ctx.fillStyle = pal.bg;
     ctx.globalAlpha = 0.55;
-    for (var sy = b.y + 8; sy < b.y + b.h - 2; sy += 8) {
-      ctx.fillRect(b.x + 2, sy, b.w - 4, 1);
-    }
-    for (var sx = b.x + 12; sx < b.x + b.w - 2; sx += 16) {
-      ctx.fillRect(sx, b.y + 2, 1, b.h - 4);
-    }
+    for (var sy = b.y + 8; sy < b.y + b.h - 2; sy += 8) ctx.fillRect(b.x + 2, sy, b.w - 4, 1);
+    for (var sx = b.x + 12; sx < b.x + b.w - 2; sx += 16) ctx.fillRect(sx, b.y + 2, 1, b.h - 4);
     ctx.globalAlpha = 1;
 
     ctx.strokeStyle = isLit ? pal.green : (isLogo ? pal.accent : pal.fg);
@@ -1182,7 +1389,8 @@ function drawLevelBlocks(ctx, state, pal) {
     ctx.globalAlpha = 1;
 
     if (b.walkable) {
-      ctx.fillStyle = isLit ? pal.green : (isFinish ? pal.brightGreen : pal.accent);
+      var trimCol = isLit ? pal.green : (isFinish ? pal.brightGreen : (state.level.backdropStyle === "underwater" ? pal.cyan : pal.accent));
+      ctx.fillStyle = trimCol;
       ctx.fillRect(b.x, b.y, b.w, 3);
       ctx.fillStyle = pal.isLight ? "#ffffff" : pal.brightFg;
       ctx.globalAlpha = 0.65;
@@ -1199,7 +1407,6 @@ function drawLevelBlocks(ctx, state, pal) {
     }
   }
 
-  // Stage 4 compact O-M-A-R-C-H-Y pillar letter emblems
   if (state.level.stageIndex === 3) {
     ctx.font = "bold 12px monospace";
     ctx.textAlign = "center";
@@ -1218,16 +1425,11 @@ function drawMovers(ctx, state, pal) {
   var movers = state.level.movers;
   for (var i = 0; i < movers.length; i++) {
     var mv = movers[i];
-    // Dashed track line
     ctx.strokeStyle = pal.muted;
     ctx.globalAlpha = 0.45;
     ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(mv.minX + 6, mv.y + mv.h * 0.5);
-    ctx.lineTo(mv.maxX - 6, mv.y + mv.h * 0.5);
-    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mv.minX + 6, mv.y + mv.h * 0.5); ctx.lineTo(mv.maxX - 6, mv.y + mv.h * 0.5); ctx.stroke();
     ctx.globalAlpha = 1;
-
     ctx.fillStyle = pal.selection;
     ctx.fillRect(Math.round(mv.x), mv.y, mv.w, mv.h);
     ctx.fillStyle = pal.brightCyan;
@@ -1240,11 +1442,10 @@ function drawMovers(ctx, state, pal) {
 
 function drawFinishBeacon(ctx, state, pal) {
   var fx = state.level.finishX;
-  var podY = state.level.stageIndex === 2 ? 174 : (state.level.stageIndex === 3 ? 224 : 228);
+  var podY = state.level.finishPodiumY;
   var poleTop = podY - 98;
   var locked = state.level.hasBoss && state.level.boss && state.level.boss.alive;
 
-  // Boss barrier laser gate if Chrono-Beetle is still alive!
   if (locked) {
     ctx.fillStyle = pal.brightRed;
     ctx.globalAlpha = 0.35 + 0.2 * Math.sin(state.time * 12);
@@ -1283,8 +1484,7 @@ function drawSpringsAndBoosts(ctx, state, pal) {
   var pads = state.level.boostPads;
   var bf = Math.floor(state.time * 8) % 2;
   for (var b = 0; b < pads.length; b++) {
-    var pad = pads[b];
-    Sprites.drawSprite(ctx, bf === 0 ? Sprites.BOOST_PAD_1 : Sprites.BOOST_PAD_2, pad.x, pad.y, 2, pal, false);
+    Sprites.drawSprite(ctx, bf === 0 ? Sprites.BOOST_PAD_1 : Sprites.BOOST_PAD_2, pads[b].x, pads[b].y, 2, pal, false);
   }
 }
 
@@ -1292,23 +1492,16 @@ function drawPendulums(ctx, state, pal) {
   var pens = state.level.pendulums;
   for (var i = 0; i < pens.length; i++) {
     var pen = pens[i];
-    // Clock hub
     ctx.fillStyle = pal.yellow;
-    ctx.beginPath();
-    ctx.arc(pen.cx, pen.cy, 6, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(pen.cx, pen.cy, 6, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = pal.isLight ? pal.fg : pal.darkerBg;
     ctx.fillRect(pen.cx - 2, pen.cy - 2, 4, 4);
-
-    // Spinning glowing time orbs (like classic arcade firebars!)
     for (var o = 1; o <= pen.orbs; o++) {
       var dist = (pen.length / pen.orbs) * o;
       var ox = pen.cx + Math.cos(pen.angle) * dist;
       var oy = pen.cy + Math.sin(pen.angle) * dist;
       ctx.fillStyle = (o === pen.orbs) ? pal.brightRed : pal.brightYellow;
-      ctx.beginPath();
-      ctx.arc(ox, oy, o === pen.orbs ? 4.5 : 3.5, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(ox, oy, o === pen.orbs ? 4.5 : 3.5, 0, Math.PI * 2); ctx.fill();
     }
   }
 }
@@ -1336,10 +1529,34 @@ function drawEnemies(ctx, state, pal) {
     } else if (e.kind === "glitch") {
       var jx = (Math.floor(state.time * 18 + i) % 9 === 0) ? 2 : 0;
       Sprites.drawSprite(ctx, f === 0 ? Sprites.GLITCH_BUG_1 : Sprites.GLITCH_BUG_2, e.x + jx, e.y, 2, pal, false);
+    } else if (e.kind === "jelly") {
+      Sprites.drawSprite(ctx, f === 0 ? Sprites.JELLY_1 : Sprites.JELLY_2, e.x, e.y, 2, pal, false);
+    } else if (e.kind === "anchor") {
+      // Draw chain from water surface down to anchor clock
+      ctx.fillStyle = pal.muted;
+      for (var cy = 24; cy < e.y; cy += 6) ctx.fillRect(Math.round(e.x + 11), cy, 2, 4);
+      Sprites.drawSprite(ctx, Sprites.ANCHOR_CLOCK, e.x, e.y, 2, pal, false);
+    } else if (e.kind === "meteor") {
+      Sprites.drawSprite(ctx, f === 0 ? Sprites.METEOR_1 : Sprites.METEOR_2, e.x, e.y, 2, pal, false);
+    } else if (e.kind === "sat") {
+      if (e.warning) {
+        ctx.fillStyle = pal.yellow;
+        ctx.globalAlpha = 0.25 + 0.2 * Math.sin(state.time * 24);
+        ctx.fillRect(Math.round(e.x + 13), e.y + e.h, 2, Level.GROUND_Y - (e.y + e.h));
+        ctx.globalAlpha = 1;
+      } else if (e.firing) {
+        ctx.fillStyle = pal.brightRed;
+        ctx.globalAlpha = 0.72;
+        ctx.fillRect(Math.round(e.x + 10), e.y + e.h, 8, Level.GROUND_Y - (e.y + e.h));
+        ctx.fillStyle = "#ffffff";
+        ctx.globalAlpha = 0.85;
+        ctx.fillRect(Math.round(e.x + 13), e.y + e.h, 2, Level.GROUND_Y - (e.y + e.h));
+        ctx.globalAlpha = 1;
+      }
+      Sprites.drawSprite(ctx, (e.firing || e.warning) ? Sprites.SAT_2 : Sprites.SAT_1, e.x, e.y, 2, pal, false);
     } else if (e.kind === "slime") {
       Sprites.drawSprite(ctx, f === 0 ? Sprites.SLIME_1 : Sprites.SLIME_2, e.x, e.y, 2, pal, e.vx < 0);
     } else if (e.kind === "saw") {
-      // Glowing rail line under the sawblade
       ctx.fillStyle = pal.red;
       ctx.globalAlpha = 0.35;
       ctx.fillRect(e.minX, e.railY - 2, e.maxX - e.minX, 2);
@@ -1360,9 +1577,7 @@ function drawEnemies(ctx, state, pal) {
 function drawBoss(ctx, state, pal) {
   var b = state.level.boss;
   if (!b.alive) return;
-  if (b.hurtTimer > 0 && Math.floor(state.time * 22) % 2 === 0) {
-    ctx.globalAlpha = 0.45;
-  }
+  if (b.hurtTimer > 0 && Math.floor(state.time * 22) % 2 === 0) ctx.globalAlpha = 0.45;
   var f = Math.floor(b.anim) % 2;
   Sprites.drawSprite(ctx, f === 0 ? Sprites.BOSS_1 : Sprites.BOSS_2, b.x, b.y, 2, pal, b.vx > 0);
   ctx.globalAlpha = 1;
@@ -1370,7 +1585,6 @@ function drawBoss(ctx, state, pal) {
 
 function drawHero(ctx, state, pal) {
   var h = state.hero;
-
   for (var a = 0; a < state.afterimages.length; a++) {
     var ai = state.afterimages[a];
     ctx.globalAlpha = (ai.life / ai.maxLife) * 0.35;
@@ -1378,18 +1592,12 @@ function drawHero(ctx, state, pal) {
   }
   ctx.globalAlpha = 1;
 
-  if (h.invulnTimer > 0 && Math.floor(state.time * 18) % 2 === 0) {
-    ctx.globalAlpha = 0.45;
-  }
-
+  if (h.invulnTimer > 0 && Math.floor(state.time * 18) % 2 === 0) ctx.globalAlpha = 0.45;
   var sprite;
-  if (h.dashTimer > 0) {
-    sprite = Sprites.HERO_DASH;
-  } else if (!h.onGround) {
-    sprite = h.vy < 0 ? Sprites.HERO_JUMP : Sprites.HERO_FALL;
-  } else if (Math.abs(h.vx) < 12) {
-    sprite = Sprites.HERO_RUN_2;
-  } else {
+  if (h.dashTimer > 0) sprite = Sprites.HERO_DASH;
+  else if (!h.onGround) sprite = h.vy < 0 ? Sprites.HERO_JUMP : Sprites.HERO_FALL;
+  else if (Math.abs(h.vx) < 12) sprite = Sprites.HERO_RUN_2;
+  else {
     var f = Math.floor(h.animTimer) % 3;
     sprite = f === 0 ? Sprites.HERO_RUN_1 : (f === 1 ? Sprites.HERO_RUN_2 : Sprites.HERO_RUN_3);
   }
@@ -1399,9 +1607,7 @@ function drawHero(ctx, state, pal) {
 
 function drawChaserClock(ctx, state, pal) {
   var ch = state.chaser;
-  var cx = Math.round(ch.x);
-  var cy = Math.round(ch.y);
-  var r = ch.radius;
+  var cx = Math.round(ch.x), cy = Math.round(ch.y), r = ch.radius;
 
   var auraGrad = ctx.createLinearGradient(cx - r * 2.4, 0, cx, 0);
   auraGrad.addColorStop(0, "rgba(0,0,0,0)");
@@ -1415,9 +1621,7 @@ function drawChaserClock(ctx, state, pal) {
   ctx.strokeStyle = pal.orange;
   ctx.lineWidth = 3;
   ctx.globalAlpha = 0.45 + 0.25 * Math.sin(state.time * 8);
-  ctx.beginPath();
-  ctx.arc(cx, cy, r + 6 + Math.sin(state.time * 6) * 2, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, r + 6 + Math.sin(state.time * 6) * 2, 0, Math.PI * 2); ctx.stroke();
   ctx.globalAlpha = 1;
 
   ctx.fillStyle = pal.red;
@@ -1427,36 +1631,24 @@ function drawChaserClock(ctx, state, pal) {
   ctx.fill();
 
   ctx.fillStyle = pal.yellow;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
 
   ctx.fillStyle = pal.isLight ? pal.bg : pal.darkerBg;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r - 6, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy, r - 6, 0, Math.PI * 2); ctx.fill();
 
   ctx.fillStyle = pal.isLight ? pal.fg : pal.brightFg;
   for (var t = 0; t < 12; t++) {
     var ang = (t / 12) * Math.PI * 2;
-    var tx = cx + Math.cos(ang) * (r - 12);
-    var ty = cy + Math.sin(ang) * (r - 12);
-    ctx.fillRect(Math.round(tx - 1.5), Math.round(ty - 1.5), 3, 3);
+    ctx.fillRect(Math.round(cx + Math.cos(ang) * (r - 12) - 1.5), Math.round(cy + Math.sin(ang) * (r - 12) - 1.5), 3, 3);
   }
 
   ctx.strokeStyle = pal.brightYellow;
   ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + Math.cos(ch.angle * 0.25) * (r - 20), cy + Math.sin(ch.angle * 0.25) * (r - 20));
-  ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(ch.angle * 0.25) * (r - 20), cy + Math.sin(ch.angle * 0.25) * (r - 20)); ctx.stroke();
 
   ctx.strokeStyle = pal.brightRed;
   ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + Math.cos(ch.angle) * (r - 12), cy + Math.sin(ch.angle) * (r - 12));
-  ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(ch.angle) * (r - 12), cy + Math.sin(ch.angle) * (r - 12)); ctx.stroke();
 
   ctx.fillStyle = pal.isLight ? pal.fg : pal.brightFg;
   ctx.fillRect(cx - 2, cy - 2, 4, 4);
@@ -1496,43 +1688,58 @@ function drawHud(ctx, state, pal, viewW) {
   ctx.fillRect(0, 23, viewW, 1);
   ctx.globalAlpha = 1;
 
-  // Mini Omarchy emblem + Stage code
   Sprites.drawSprite(ctx, Sprites.OMARCHY_EMBLEM, 8, 5, 1, pal, false);
   ctx.font = "bold 9px monospace";
   ctx.fillStyle = pal.accent;
   ctx.fillText(state.level.code, 30, 15);
 
-  // Letter-by-letter "OMARCHY" tracker
   var word = ["o", "m", "a", "r", "c", "h", "y"];
-  ctx.font = "bold 9px monospace";
   for (var i = 0; i < word.length; i++) {
-    var ch = word[i];
-    ctx.fillStyle = state.litLetters[ch] ? pal.brightGreen : pal.muted;
-    ctx.fillText(ch.toUpperCase(), 54 + i * 10, 15);
+    ctx.fillStyle = state.litLetters[word[i]] ? pal.brightGreen : pal.muted;
+    ctx.fillText(word[i].toUpperCase(), 54 + i * 10, 15);
   }
 
-  // Center stats
   var centerX = Math.round(viewW * 0.54);
-  ctx.font = "bold 9px monospace";
   ctx.textAlign = "center";
   ctx.fillStyle = pal.brightRed;
   ctx.fillText("BUGS: " + state.bugsSquashed, centerX - 42, 15);
   ctx.fillStyle = pal.brightGreen;
   ctx.fillText("PKGS: " + state.pkgsCollected + "/" + state.totalPkgs, centerX + 42, 15);
 
-  // Right: Speedrun timer
   ctx.textAlign = "right";
   ctx.fillStyle = state.phase === "victory" ? pal.brightGreen : pal.brightYellow;
   ctx.fillText("INSTALL " + formatClock(state.runTime), viewW - 10, 15);
   ctx.textAlign = "left";
 }
 
+function drawStageIntroCard(ctx, state, pal, viewW) {
+  var alpha = Math.min(1, state.introTimer * 1.4);
+  var bw = 224, bh = 36;
+  var bx = Math.round((viewW - bw) * 0.5);
+  var by = 34;
+
+  ctx.globalAlpha = alpha * 0.88;
+  ctx.fillStyle = pal.darkerBg;
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = pal.accent;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(bx + 0.75, by + 0.75, bw - 1.5, bh - 1.5);
+
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = "center";
+  ctx.font = "bold 10px monospace";
+  ctx.fillStyle = pal.brightFg;
+  ctx.fillText(state.level.code + "  " + state.level.name, bx + bw * 0.5, by + 15);
+  ctx.font = "bold 7px monospace";
+  ctx.fillStyle = pal.accent;
+  ctx.fillText(state.level.subtitle || "OMARCHY INSTALL RUN", bx + bw * 0.5, by + 27);
+  ctx.textAlign = "left";
+  ctx.globalAlpha = 1;
+}
+
 function drawBossHealthBar(ctx, state, pal, viewW) {
   var b = state.level.boss;
-  var bw = 160;
-  var bx = Math.round((viewW - bw) * 0.5);
-  var by = 32;
-
+  var bw = 160, bx = Math.round((viewW - bw) * 0.5), by = 32;
   ctx.fillStyle = pal.darkerBg;
   ctx.globalAlpha = 0.88;
   ctx.fillRect(bx - 4, by - 4, bw + 8, 22);
@@ -1545,7 +1752,6 @@ function drawBossHealthBar(ctx, state, pal, viewW) {
   ctx.textAlign = "center";
   ctx.fillStyle = pal.brightRed;
   ctx.fillText("BOSS: " + b.name + "  (STOMP TOP!)", bx + bw * 0.5, by + 5);
-
   var segW = Math.floor((bw - 8) / b.maxHp);
   for (var i = 0; i < b.maxHp; i++) {
     ctx.fillStyle = i < b.hp ? pal.brightRed : pal.muted;
@@ -1556,35 +1762,31 @@ function drawBossHealthBar(ctx, state, pal, viewW) {
 
 function drawPlayHintBar(ctx, pal, viewW) {
   ctx.fillStyle = pal.darkerBg;
-  ctx.globalAlpha = pal.isLight ? 0.82 : 0.72;
+  ctx.globalAlpha = pal.isLight ? 0.84 : 0.74;
   ctx.fillRect(0, Level.WORLD_HEIGHT - 14, viewW, 14);
   ctx.globalAlpha = 1;
   ctx.font = "bold 7px monospace";
   ctx.textAlign = "center";
   ctx.fillStyle = pal.fg;
-  ctx.fillText("[A/D] MOVE   [SPACE] JUMP / 2x JUMP   [SHIFT] DASH   [1-4] STAGE   [R] RESET   [TAB] AUTO-AI   [ESC] QUIT", viewW * 0.5, Level.WORLD_HEIGHT - 4);
+  ctx.fillText("[A/D] MOVE  [SPACE] JUMP/SWIM  [SHIFT] DASH  [1-7] STAGE  [G] RANDOM  [R] RESET  [TAB] AI  [ESC] QUIT", viewW * 0.5, Level.WORLD_HEIGHT - 4);
   ctx.textAlign = "left";
 }
 
 function drawVictoryBanner(ctx, state, pal, viewW) {
-  var bw = 264;
-  var bh = 62;
-  var bx = Math.round((viewW - bw) * 0.5);
-  var by = 52;
-
+  var bw = 270, bh = 62;
+  var bx = Math.round((viewW - bw) * 0.5), by = 52;
   ctx.fillStyle = pal.darkerBg;
   ctx.globalAlpha = 0.92;
   ctx.fillRect(bx, by, bw, bh);
   ctx.globalAlpha = 1;
-
   ctx.strokeStyle = pal.green;
   ctx.lineWidth = 2;
   ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
 
   ctx.textAlign = "center";
-  ctx.font = "bold 12px monospace";
+  ctx.font = "bold 11px monospace";
   ctx.fillStyle = pal.brightGreen;
-  var headline = state.stageIndex === Level.STAGE_COUNT - 1 ? "OMARCHY FULLY INSTALLED!" : (state.level.code + " " + state.level.name + " CLEAR!");
+  var headline = state.level.code + " " + state.level.name + " CLEAR!";
   ctx.fillText(headline, bx + bw * 0.5, by + 20);
 
   ctx.font = "bold 9px monospace";
@@ -1595,9 +1797,10 @@ function drawVictoryBanner(ctx, state, pal, viewW) {
     by + 37
   );
 
-  var best = state.bestTimes[state.level.code] || state.runTime;
+  var scoreKey = state.level.stageIndex < 0 ? ("RND-" + state.level.randomSeed) : state.level.code;
+  var best = state.bestTimes[scoreKey] || state.runTime;
   ctx.font = "8px monospace";
-  ctx.fillStyle = pal.accent;
-  ctx.fillText("BEST: " + formatClock(best) + "  •  NEXT STAGE LOADING...", bx + bw * 0.5, by + 51);
+  ctx.fillStyle = state.newRecordFlag ? pal.brightYellow : pal.accent;
+  ctx.fillText((state.newRecordFlag ? "NEW RECORD! " : "BEST: ") + formatClock(best) + "  •  NEXT STAGE...", bx + bw * 0.5, by + 51);
   ctx.textAlign = "left";
 }

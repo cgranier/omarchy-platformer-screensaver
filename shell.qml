@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Hyprland
+import Quickshell.Io
 import Quickshell.Wayland
 
 // Fullscreen native Wayland layer-shell screensaver across all monitors.
@@ -8,15 +9,23 @@ import Quickshell.Wayland
 ShellRoot {
   id: root
 
+  readonly property string home: Quickshell.env("HOME")
+  readonly property string scoresDir: home + "/.local/state/omarchy-platformer-screensaver"
+  readonly property string scoresPath: scoresDir + "/scores.json"
+  readonly property bool randomMode: Quickshell.env("OMARCHY_SCREENSAVER_RANDOM") === "1"
+  readonly property int initialSeed: {
+    var raw = parseInt(Quickshell.env("OMARCHY_SCREENSAVER_SEED"), 10)
+    return isNaN(raw) ? 0 : raw
+  }
   readonly property int startStage: {
     var raw = parseInt(Quickshell.env("OMARCHY_SCREENSAVER_STAGE"), 10)
     return isNaN(raw) || raw < 1 ? -1 : (raw - 1)
   }
+
   property bool ready: false
   property bool dismissArmed: false
+  property var savedScores: ({})
 
-  // Pick a single monitor to own WlrKeyboardFocus.Exclusive so multiple
-  // layer-shell surfaces never fight Hyprland for keyboard focus.
   readonly property string focusMonitorName: {
     if (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name) {
       return Hyprland.focusedMonitor.name
@@ -28,6 +37,36 @@ ShellRoot {
     id: theme
   }
 
+  FileView {
+    path: root.scoresPath
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      try {
+        var parsed = JSON.parse(text())
+        if (parsed && typeof parsed === "object") root.savedScores = parsed
+      } catch (e) {}
+    }
+  }
+
+  Process {
+    id: scoreWriter
+  }
+
+  function saveScores(jsonStr) {
+    if (!jsonStr || scoreWriter.running) return
+    try {
+      var parsed = JSON.parse(jsonStr)
+      if (parsed && typeof parsed === "object") root.savedScores = parsed
+    } catch (e) { return }
+    scoreWriter.command = [
+      "bash", "-c",
+      "mkdir -p \"$1\" && printf '%s\n' \"$2\" > \"$1/scores.json\"",
+      "_", root.scoresDir, jsonStr
+    ]
+    scoreWriter.running = true
+  }
+
   // Defer mapping by one tick so WlrLayershell.layer and WlrLayershell.keyboardFocus
   // are committed before the surface maps on Hyprland (matching Omarchy's own overlays).
   Timer {
@@ -37,8 +76,6 @@ ShellRoot {
     onTriggered: root.ready = true
   }
 
-  // Short grace window on startup so releasing a shortcut key or tiny mouse
-  // tremor at launch doesn't immediately dismiss the screensaver.
   Timer {
     running: true
     interval: 300
@@ -93,7 +130,11 @@ ShellRoot {
         themePalette: theme.toPaletteObject()
         paletteRevision: theme.revision
         manualMode: false
+        randomMode: root.randomMode
+        initialSeed: root.initialSeed > 0 ? (root.initialSeed + win.screenIdx) : 0
         initialStage: root.startStage >= 0 ? root.startStage : win.screenIdx
+        savedScores: root.savedScores
+        onRecordUpdated: function(scoresJson) { root.saveScores(scoresJson) }
       }
 
       Item {

@@ -1,8 +1,8 @@
 import QtQuick
 import QtQuick.Window
 
-// Windowed preview & arcade host (launched via qml6) for easy testing,
-// stage jumping, theme previewing, and interactive play!
+// Native Wayland fullscreen / windowed arcade host (launched via qml6) for
+// playable mode, stage jumping (1-7 + G random), and live theme hot-swapping!
 Window {
   id: previewWin
   width: 1280
@@ -13,9 +13,15 @@ Window {
 
   property bool playMode: false
   property bool fullScreenMode: false
+  property bool randomMode: false
   property int startStage: 0
+  property int startSeed: 0
+  property string watchedThemePath: ""
+  property string lastThemeRaw: ""
   property int paletteRevision: 0
+  property var savedScores: ({})
   visibility: fullScreenMode ? Window.FullScreen : Window.Windowed
+
   property var currentPalette: ({
     isLight: false,
     bg: "#1a1b26",
@@ -62,7 +68,8 @@ Window {
   }
 
   function parseThemeToml(raw) {
-    if (!raw) return
+    if (!raw || raw === lastThemeRaw) return
+    lastThemeRaw = raw
     var lines = String(raw).split("\n")
     var named = Object.create(null)
     var parsedMode = ""
@@ -123,20 +130,54 @@ Window {
     xhr.send()
   }
 
+  function loadScoresFile(path) {
+    if (!path) return
+    var xhr = new XMLHttpRequest()
+    xhr.open("GET", "file://" + path)
+    xhr.onreadystatechange = function() {
+      if (xhr.readyState === XMLHttpRequest.DONE && xhr.responseText) {
+        try {
+          var parsed = JSON.parse(xhr.responseText)
+          if (parsed && typeof parsed === "object") savedScores = parsed
+        } catch (e) {}
+      }
+    }
+    xhr.send()
+  }
+
+  // Live theme hot-swap poll every 1.5s so switching Omarchy themes updates the game seamlessly!
+  Timer {
+    running: previewWin.watchedThemePath.length > 0
+    interval: 1500
+    repeat: true
+    onTriggered: previewWin.loadThemeFile(previewWin.watchedThemePath)
+  }
+
   Component.onCompleted: {
     var args = Qt.application.arguments
     var themePath = ""
+    var scoresPath = ""
     for (var i = 0; i < args.length; i++) {
       if (args[i] === "--play") playMode = true
       else if (args[i] === "--fullscreen") fullScreenMode = true
+      else if (args[i] === "--random") randomMode = true
       else if (args[i] === "--theme-file" && i + 1 < args.length) themePath = args[i + 1]
-      else if (args[i] === "--stage" && i + 1 < args.length) {
+      else if (args[i] === "--scores-file" && i + 1 < args.length) scoresPath = args[i + 1]
+      else if (args[i] === "--seed" && i + 1 < args.length) {
+        var sd = parseInt(args[i + 1], 10)
+        if (!isNaN(sd)) { startSeed = sd; randomMode = true }
+      } else if (args[i] === "--stage" && i + 1 < args.length) {
         var st = parseInt(args[i + 1], 10)
         if (!isNaN(st) && st >= 1) startStage = st - 1
       }
     }
-    if (themePath) loadThemeFile(themePath)
-    if (startStage > 0) gameCanvas.jumpToStage(startStage)
+    if (themePath) {
+      watchedThemePath = themePath
+      loadThemeFile(themePath)
+    }
+    if (scoresPath) loadScoresFile(scoresPath)
+    if (randomMode) gameCanvas.generateRandom(startSeed > 0 ? startSeed : 0)
+    else if (startStage > 0) gameCanvas.jumpToStage(startStage)
     if (playMode && gameCanvas.gameState && !gameCanvas.gameState.manualMode) {
       gameCanvas.toggleManualMode()
     }
@@ -169,7 +210,9 @@ Window {
         gameCanvas.restartStage()
       } else if (event.key === Qt.Key_N) {
         gameCanvas.nextStage()
-      } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_4) {
+      } else if (event.key === Qt.Key_G) {
+        gameCanvas.generateRandom(0)
+      } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_7) {
         gameCanvas.jumpToStage(event.key - Qt.Key_1)
       } else if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
         gameCanvas.setInput("left", true)
@@ -198,7 +241,10 @@ Window {
       themePalette: previewWin.currentPalette
       paletteRevision: previewWin.paletteRevision
       manualMode: previewWin.playMode
+      randomMode: previewWin.randomMode
+      initialSeed: previewWin.startSeed
       initialStage: previewWin.startStage
+      savedScores: previewWin.savedScores
     }
 
     MouseArea {

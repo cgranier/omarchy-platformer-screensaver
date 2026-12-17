@@ -1,0 +1,43 @@
+# Maintainer: Carlos Granier <https://github.com/cgranier>
+pkgname=omarchy-platformer-screensaver
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Theme-adaptive retro pixel-art platformer screensaver and arcade game for Omarchy"
+arch=('any')
+url="https://github.com/cgranier/omarchy-platformer-screensaver"
+license=('MIT')
+depends=('quickshell' 'qt6-declarative')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  local dest="$pkgdir/usr/share/$pkgname"
+  install -dm755 "$dest/engine"
+  install -Dm644 shell.qml "$dest/shell.qml"
+  install -Dm644 ThemePalette.qml "$dest/ThemePalette.qml"
+  install -Dm644 PlatformerCanvas.qml "$dest/PlatformerCanvas.qml"
+  install -Dm644 WindowPreview.qml "$dest/WindowPreview.qml"
+  install -Dm644 engine/sprites.js "$dest/engine/sprites.js"
+  install -Dm644 engine/level.js "$dest/engine/level.js"
+  install -Dm644 engine/game.js "$dest/engine/game.js"
+  install -Dm755 launch.sh "$dest/launch.sh"
+
+  install -dm755 "$pkgdir/usr/bin"
+  ln -s "/usr/share/$pkgname/launch.sh" "$pkgdir/usr/bin/$pkgname"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  install -dm755 "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/omarchy-platformer.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Omarchy Platformer
+Comment=Playable retro pixel-art platformer and Omarchy screensaver
+Exec=/usr/bin/omarchy-platformer-screensaver --play
+Icon=applications-games
+Terminal=false
+Categories=Game;ArcadeGame;
+EOF
+}

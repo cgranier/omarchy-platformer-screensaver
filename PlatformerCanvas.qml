@@ -4,7 +4,6 @@ import "engine/game.js" as Game
 Canvas {
   id: canvas
 
-  // Semantic theme palette object produced by ThemePalette.toPaletteObject()
   property var themePalette: ({
     isLight: false,
     bg: "#1a1b26",
@@ -34,6 +33,11 @@ Canvas {
   property int paletteRevision: 0
   property bool manualMode: false
   property int initialStage: 0
+  property bool randomMode: false
+  property int initialSeed: 0
+  property var savedScores: ({})
+
+  signal recordUpdated(string scoresJson)
 
   property var gameState: null
 
@@ -52,7 +56,14 @@ Canvas {
 
   function nextStage() {
     if (!gameState) return
-    Game.jumpToStage(gameState, gameState.stageIndex + 1)
+    if (gameState.stageIndex < 0) Game.generateRandomStage(gameState)
+    else Game.jumpToStage(gameState, gameState.stageIndex + 1)
+    requestPaint()
+  }
+
+  function generateRandom(seed) {
+    if (!gameState) return
+    Game.generateRandomStage(gameState, seed)
     requestPaint()
   }
 
@@ -68,18 +79,29 @@ Canvas {
     requestPaint()
   }
 
+  function applySavedScores(obj) {
+    if (!gameState || !obj) return
+    Game.loadSavedScores(gameState, obj)
+  }
+
   Component.onCompleted: {
-    gameState = Game.createGame(manualMode, initialStage)
+    gameState = Game.createGame(manualMode, initialStage, randomMode, initialSeed)
+    if (savedScores) Game.loadSavedScores(gameState, savedScores)
     requestPaint()
   }
 
   onPaletteRevisionChanged: requestPaint()
+  onSavedScoresChanged: applySavedScores(savedScores)
 
   FrameAnimation {
     running: canvas.visible && canvas.width > 0 && canvas.height > 0
     onTriggered: {
       if (!canvas.gameState) return
       Game.stepGame(canvas.gameState, frameTime > 0 ? frameTime : (1 / 60))
+      if (canvas.gameState.newRecordEvent) {
+        canvas.gameState.newRecordEvent = null
+        canvas.recordUpdated(JSON.stringify(canvas.gameState.bestTimes))
+      }
       canvas.requestPaint()
     }
   }

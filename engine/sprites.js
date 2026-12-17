@@ -371,6 +371,118 @@ var BOOST_PAD_2 = [
   "UUUUUUUUUUUU"
 ];
 
+// 8. Underwater Jellyfish Glitch (12x11)
+var JELLY_1 = [
+  "...MMMMMM...",
+  ".MMmMMMMmMM.",
+  "MMmMWWMMWWMM",
+  "MMMMWDMMWDMM",
+  "MMMMMMMMMMMM",
+  ".MMCCCCCCMM.",
+  "..C..CC..C..",
+  ".C...C....C.",
+  "..C..C...C..",
+  "...C....C...",
+  "............"
+];
+
+var JELLY_2 = [
+  "....MMMM....",
+  "..MMmMMmMM..",
+  ".MMMWWMMWWM.",
+  ".MMMWDMMWDM.",
+  ".MMMMMMMMMM.",
+  "..MCCCCCCM..",
+  "..C.C..C.C..",
+  "..C..C.C..C.",
+  ".C...C....C.",
+  "..C......C..",
+  "............"
+];
+
+// 9. Sinking Anchor Clock (12x12)
+var ANCHOR_CLOCK = [
+  "....YYYY....",
+  "...YYWWYY...",
+  "..YYWDDWYY..",
+  "..YYWWDDYY..",
+  "...YYYYYY...",
+  ".....UU.....",
+  "..UUUUUUUU..",
+  ".....UU.....",
+  ".R...UU...R.",
+  "RR...UU...RR",
+  ".RRR.UU.RRR.",
+  "...RRRRRR..."
+];
+
+// 10. Space Meteor Clock (12x10)
+var METEOR_1 = [
+  "....YYYY..OO",
+  "..YYWWWWYYOO",
+  ".YYWWDDWWYrR",
+  ".YYWWDWWWYOO",
+  ".YYWWDDDDYrR",
+  ".YYWWWWWWYOO",
+  "..YYYYYYYY..",
+  "....OOOO..r.",
+  "............",
+  "............"
+];
+
+var METEOR_2 = [
+  "....YYYY.rOO",
+  "..YYWWWWYYr.",
+  ".YYWWDDDDYOO",
+  ".YYWWWDWWYrR",
+  ".YYWWWDWWYOO",
+  ".YYWWWWWWYr.",
+  "..YYYYYYYY..",
+  "...rOOOO....",
+  "............",
+  "............"
+];
+
+// 11. Space Laser Satellite (14x10)
+var SAT_1 = [
+  "CC...UUUU...CC",
+  "CCC.UYYYYU.CCC",
+  "CCC.UYWWYU.CCC",
+  "CCC.UYDDYU.CCC",
+  "CC...UUUU...CC",
+  "......UU......",
+  ".....RRRR.....",
+  "......rR......",
+  "..............",
+  ".............."
+];
+
+var SAT_2 = [
+  "CC...UUUU...CC",
+  "CCC.UYYYYU.CCC",
+  "CCC.UYWWYU.CCC",
+  "CCC.UYDDYU.CCC",
+  "CC...UUUU...CC",
+  "......UU......",
+  ".....rrrr.....",
+  ".....rWWrr....",
+  "......rr......",
+  ".............."
+];
+
+// 12. Glowing Cavern Crystal (8x9)
+var CRYSTAL_1 = [
+  "....C...",
+  "...CC...",
+  "..CWWC..",
+  ".CCWWCC.",
+  ".CWWWWC.",
+  "CCWWWWCC",
+  "CCCCCCCC",
+  ".CCCCCC.",
+  "..UUUU.."
+];
+
 // Omarchy O-Maze Emblem (faithful to /usr/share/omarchy/icon.txt, 17x15)
 var OMARCHY_EMBLEM = [
   "AAAAAAAAAAAAAAAAA",
