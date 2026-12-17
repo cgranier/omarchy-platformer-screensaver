@@ -23,8 +23,7 @@ ShellRoot {
   }
 
   property bool ready: false
-  property bool grabActive: false
-  property bool focusPulseOff: false
+  property bool quitting: false
   property bool dismissArmed: false
   property bool playerJoined: false
   property var savedScores: ({})
@@ -37,11 +36,16 @@ ShellRoot {
   signal restartStageRequested()
   signal toggleAiRequested()
 
-  readonly property string focusMonitorName: {
+  // Snapshot the focused monitor once at startup so keyboard ownership never
+  // bounces between surfaces after mapping.
+  property string focusMonitorName: ""
+
+  Component.onCompleted: {
     if (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name) {
-      return Hyprland.focusedMonitor.name
+      focusMonitorName = Hyprland.focusedMonitor.name
+    } else if (Quickshell.screens.length > 0) {
+      focusMonitorName = Quickshell.screens[0].name
     }
-    return Quickshell.screens.length > 0 ? Quickshell.screens[0].name : ""
   }
 
   ThemePalette {
@@ -78,52 +82,44 @@ ShellRoot {
     scoreWriter.running = true
   }
 
-  // Defer mapping slightly so WlrLayershell properties are committed first.
+  // Wait briefly so Omarchy's menu overlay (if launched from System -> Screensaver)
+  // finishes closing BEFORE our Exclusive layer-shell surface maps and takes focus.
   Timer {
     running: true
-    interval: 40
-    repeat: false
-    onTriggered: root.ready = true
-  }
-
-  // Re-prime Hyprland keyboard grab after ~260ms so launching from Omarchy Menu
-  // (whose own Overlay fades out over ~200ms) never steals focus back to a window underneath.
-  Timer {
-    running: true
-    interval: 260
+    interval: 180
     repeat: false
     onTriggered: {
-      root.focusPulseOff = true
-      reprimeEnd.start()
-    }
-  }
-
-  Timer {
-    id: reprimeEnd
-    interval: 35
-    repeat: false
-    onTriggered: {
-      root.focusPulseOff = false
-      root.grabActive = true
+      if (!root.focusMonitorName && Quickshell.screens.length > 0) {
+        root.focusMonitorName = Quickshell.screens[0].name
+      }
+      root.ready = true
     }
   }
 
   Timer {
     running: true
-    interval: 350
+    interval: 380
     repeat: false
     onTriggered: root.dismissArmed = true
   }
 
-  function requestDismiss() {
-    if (!root.dismissArmed) return
+  function dismissNow() {
+    if (root.quitting) return
+    root.quitting = true
     Qt.quit()
   }
 
+  function requestDismiss() {
+    if (!root.dismissArmed) return
+    dismissNow()
+  }
+
   function handleKeyPress(event) {
-    // Esc / Q always exits immediately
+    if (root.quitting) return
+
+    // Esc (or Q while playing) always exits immediately
     if (event.key === Qt.Key_Escape || (root.playerJoined && event.key === Qt.Key_Q)) {
-      Qt.quit()
+      dismissNow()
       event.accepted = true
       return
     }
@@ -171,7 +167,7 @@ ShellRoot {
   }
 
   function handleKeyRelease(event) {
-    if (!root.playerJoined) return
+    if (!root.playerJoined || root.quitting) return
     if (event.key === Qt.Key_Left || event.key === Qt.Key_A) root.keyInput("left", false)
     if (event.key === Qt.Key_Right || event.key === Qt.Key_D) root.keyInput("right", false)
     if (event.key === Qt.Key_Space || event.key === Qt.Key_Up || event.key === Qt.Key_W) {
@@ -192,40 +188,26 @@ ShellRoot {
         : (screenIdx === 0)
 
       screen: modelData
-      visible: root.ready
-      focusable: ownsKeyboard
+      visible: root.ready && !root.quitting
       color: theme.darkerBackground
       anchors { top: true; bottom: true; left: true; right: true }
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: (ownsKeyboard && !root.focusPulseOff)
+      WlrLayershell.keyboardFocus: ownsKeyboard
         ? WlrKeyboardFocus.Exclusive
         : WlrKeyboardFocus.None
       WlrLayershell.namespace: "omarchy-platformer-screensaver"
 
-      // Explicit Hyprland focus grab guarantees keyboard events route here
-      // even when launched from the Omarchy Menu overlay.
-      HyprlandFocusGrab {
-        id: focusGrab
-        active: root.grabActive && win.ownsKeyboard && win.visible
-        windows: [win]
-        onActiveChanged: if (active) Qt.callLater(function() { inputCatcher.forceActiveFocus() })
+      onVisibleChanged: {
+        if (visible && ownsKeyboard) {
+          Qt.callLater(function() { inputCatcher.forceActiveFocus() })
+        }
       }
 
-      function acquireFocus() {
-        if (!win.ownsKeyboard || !win.visible) return
-        Qt.callLater(function() { inputCatcher.forceActiveFocus() })
-      }
-
-      onVisibleChanged: acquireFocus()
-      onBackingWindowVisibleChanged: acquireFocus()
-      onOwnsKeyboardChanged: acquireFocus()
-
-      Timer {
-        running: win.visible && win.ownsKeyboard && !inputCatcher.activeFocus
-        interval: 120
-        repeat: true
-        onTriggered: inputCatcher.forceActiveFocus()
+      onBackingWindowVisibleChanged: {
+        if (backingWindowVisible && ownsKeyboard) {
+          Qt.callLater(function() { inputCatcher.forceActiveFocus() })
+        }
       }
 
       Connections {
@@ -253,16 +235,6 @@ ShellRoot {
         onRecordUpdated: function(scoresJson) { root.saveScores(scoresJson) }
       }
 
-      Item {
-        id: inputCatcher
-        anchors.fill: parent
-        focus: true
-        Keys.priority: Keys.BeforeItem
-
-        Keys.onPressed: function(event) { root.handleKeyPress(event) }
-        Keys.onReleased: function(event) { root.handleKeyRelease(event) }
-      }
-
       MouseArea {
         anchors.fill: parent
         hoverEnabled: true
@@ -271,8 +243,6 @@ ShellRoot {
         property bool hasAnchor: false
         property real anchorX: 0
         property real anchorY: 0
-
-        onEntered: if (win.ownsKeyboard) inputCatcher.forceActiveFocus()
 
         onPressed: {
           if (root.playerJoined) {
@@ -297,6 +267,16 @@ ShellRoot {
             root.requestDismiss()
           }
         }
+      }
+
+      Item {
+        id: inputCatcher
+        anchors.fill: parent
+        focus: true
+        Keys.priority: Keys.BeforeItem
+
+        Keys.onPressed: function(event) { root.handleKeyPress(event) }
+        Keys.onReleased: function(event) { root.handleKeyRelease(event) }
       }
     }
   }
