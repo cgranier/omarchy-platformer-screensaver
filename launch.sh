@@ -27,6 +27,7 @@ windowed=false
 play_mode=false
 random_mode=false
 demo_themes=false
+layershell_mode=false
 theme_name=""
 stage_num=""
 seed_num=""
@@ -47,6 +48,7 @@ Options:
   --random              Start in procedural endless random stage mode
   --seed <N>            Generate a deterministic procedural stage for seed N
   --demo-themes         Cycle live through Omarchy themes every 2.8s (great for demos!)
+  --layershell          Use Quickshell wlr-layer-shell overlay across all monitors (non-interactive)
   --theme <name|path>   Test with a specific Omarchy theme (e.g. catppuccin-latte, gruvbox)
   -h, --help            Show this help
 EOF
@@ -68,6 +70,9 @@ while (($# > 0)); do
       ;;
     --demo-themes)
       demo_themes=true
+      ;;
+    --layershell)
+      layershell_mode=true
       ;;
     --stage)
       shift
@@ -121,12 +126,29 @@ fi
 scores_file="$HOME/.local/state/omarchy-platformer-screensaver/scores.json"
 theme_name_file="$HOME/.local/state/omarchy/current/theme.name"
 
-if [[ "$windowed" == "true" || "$play_mode" == "true" || "$demo_themes" == "true" ]]; then
+if [[ "$layershell_mode" == "true" ]]; then
+  export OMARCHY_SCREENSAVER_THEME_FILE="$theme_file"
+  if [[ "$random_mode" == "true" ]]; then
+    export OMARCHY_SCREENSAVER_RANDOM="1"
+  fi
+  if [[ -n "$seed_num" ]]; then
+    export OMARCHY_SCREENSAVER_SEED="$seed_num"
+  fi
+  if [[ -n "$stage_num" ]]; then
+    export OMARCHY_SCREENSAVER_STAGE="$stage_num"
+  fi
+  exec quickshell -n -p "$APP_DIR/shell.qml"
+else
+  # Default: native fullscreen QtQuick Wayland window so Hyprland delivers
+  # rock-solid keyboard focus for Space/Enter Drop-In Player 1 takeover and
+  # instant Esc/mouse dismissal.
   export QML_XHR_ALLOW_FILE_READ=1
   export QML_DISABLE_DISK_CACHE=1
   qml_args=("$APP_DIR/WindowPreview.qml" "--" "--theme-file" "$theme_file" "--theme-name-file" "$theme_name_file" "--scores-file" "$scores_file")
   if [[ "$play_mode" == "true" ]]; then
     qml_args+=("--play")
+  elif [[ "$windowed" == "false" && "$demo_themes" == "false" ]]; then
+    qml_args+=("--screensaver")
   fi
   if [[ "$demo_themes" == "true" ]]; then
     qml_args+=("--demo-themes")
@@ -144,16 +166,4 @@ if [[ "$windowed" == "true" || "$play_mode" == "true" || "$demo_themes" == "true
     qml_args+=("--stage" "$stage_num")
   fi
   exec qml6 "${qml_args[@]}"
-else
-  export OMARCHY_SCREENSAVER_THEME_FILE="$theme_file"
-  if [[ "$random_mode" == "true" ]]; then
-    export OMARCHY_SCREENSAVER_RANDOM="1"
-  fi
-  if [[ -n "$seed_num" ]]; then
-    export OMARCHY_SCREENSAVER_SEED="$seed_num"
-  fi
-  if [[ -n "$stage_num" ]]; then
-    export OMARCHY_SCREENSAVER_STAGE="$stage_num"
-  fi
-  exec quickshell -n -p "$APP_DIR/shell.qml"
 fi

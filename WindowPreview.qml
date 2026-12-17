@@ -1,8 +1,13 @@
 import QtQuick
 import QtQuick.Window
 
-// Native Wayland fullscreen / windowed arcade host (launched via qml6) for
-// playable mode, Drop-In Player 1 takeover, live theme hot-swapping, and --demo-themes!
+// Native Wayland fullscreen / windowed arcade & screensaver host (launched via qml6).
+// Supports:
+//   --screensaver   Attract mode with hidden cursor, instant exit on mouse/Esc,
+//                   and Drop-In Arcade Takeover on Space/Enter ("PLAYER 1 JOINED!").
+//   --play          Immediate playable arcade mode.
+//   --fullscreen    Launch fullscreen (covers bar & dock on Hyprland).
+//   --demo-themes   Cycle Omarchy themes live every 2.8s.
 Window {
   id: previewWin
   width: 1280
@@ -11,7 +16,10 @@ Window {
   title: "Omarchy Platformer Screensaver"
   color: currentPalette.darkerBg
 
+  property bool screensaverMode: false
   property bool playMode: false
+  property bool playerJoined: false
+  property bool dismissArmed: false
   property bool fullScreenMode: false
   property bool randomMode: false
   property bool demoThemes: false
@@ -52,6 +60,17 @@ Window {
     magenta: "#ad8ee6",
     brightMagenta: "#bb9af7"
   })
+
+  function exitNow() {
+    previewWin.visible = false
+    previewWin.close()
+    Qt.quit()
+  }
+
+  function requestScreensaverDismiss() {
+    if (!screensaverMode || playerJoined || !dismissArmed) return
+    exitNow()
+  }
 
   function hexLuminance(hex) {
     var s = String(hex || "").replace("#", "")
@@ -164,6 +183,14 @@ Window {
     xhr.send()
   }
 
+  // Short grace window so releasing launch keys / mouse tremor doesn't insta-dismiss
+  Timer {
+    running: previewWin.screensaverMode
+    interval: 350
+    repeat: false
+    onTriggered: previewWin.dismissArmed = true
+  }
+
   Timer {
     running: !previewWin.demoThemes && previewWin.watchedThemePath.length > 0
     interval: 1500
@@ -174,7 +201,6 @@ Window {
     }
   }
 
-  // Live theme-morphing showcase mode (--demo-themes)
   Timer {
     running: previewWin.demoThemes
     interval: 2800
@@ -191,7 +217,8 @@ Window {
     var themePath = ""
     var scoresPath = ""
     for (var i = 0; i < args.length; i++) {
-      if (args[i] === "--play") playMode = true
+      if (args[i] === "--screensaver") screensaverMode = true
+      else if (args[i] === "--play") { playMode = true; playerJoined = true }
       else if (args[i] === "--fullscreen") fullScreenMode = true
       else if (args[i] === "--random") randomMode = true
       else if (args[i] === "--demo-themes") demoThemes = true
@@ -243,12 +270,31 @@ Window {
 
     Keys.onPressed: function(event) {
       if (event.key === Qt.Key_Escape || event.key === Qt.Key_Q) {
-        previewWin.close()
-        Qt.quit()
+        previewWin.exitNow()
         event.accepted = true
         return
       }
+
+      // Screensaver Attract Mode: Space/Enter drops you in as Player 1;
+      // any other key dismisses cleanly just like a normal screensaver!
+      if (previewWin.screensaverMode && !previewWin.playerJoined) {
+        if (!previewWin.dismissArmed) {
+          event.accepted = true
+          return
+        }
+        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+          previewWin.playerJoined = true
+          gameCanvas.triggerDropIn()
+          event.accepted = true
+          return
+        }
+        previewWin.exitNow()
+        event.accepted = true
+        return
+      }
+
       if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        if (previewWin.screensaverMode) previewWin.playerJoined = false
         gameCanvas.toggleManualMode()
         event.accepted = true
         return
@@ -274,11 +320,12 @@ Window {
         return
       }
 
-      // Drop-In Arcade Takeover when watching Auto-AI!
+      // In windowed preview mode, pressing any play key also drops you straight in!
       var isPlayKey = (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
         || event.key === Qt.Key_Left || event.key === Qt.Key_Right || event.key === Qt.Key_Up
         || event.key === Qt.Key_A || event.key === Qt.Key_D || event.key === Qt.Key_W)
       if (isPlayKey && gameCanvas.gameState && !gameCanvas.gameState.manualMode) {
+        previewWin.playerJoined = true
         gameCanvas.triggerDropIn()
       }
 
@@ -318,7 +365,37 @@ Window {
 
     MouseArea {
       anchors.fill: parent
-      onPressed: keyRoot.forceActiveFocus()
+      hoverEnabled: previewWin.screensaverMode && !previewWin.playerJoined
+      cursorShape: (previewWin.screensaverMode && !previewWin.playerJoined) ? Qt.BlankCursor : Qt.ArrowCursor
+
+      property bool hasAnchor: false
+      property real anchorX: 0
+      property real anchorY: 0
+
+      onPressed: {
+        if (previewWin.screensaverMode && !previewWin.playerJoined) {
+          previewWin.requestScreensaverDismiss()
+        } else {
+          keyRoot.forceActiveFocus()
+        }
+      }
+
+      onWheel: previewWin.requestScreensaverDismiss()
+
+      onPositionChanged: function(mouse) {
+        if (!previewWin.screensaverMode || previewWin.playerJoined || !previewWin.dismissArmed) return
+        if (!hasAnchor) {
+          hasAnchor = true
+          anchorX = mouse.x
+          anchorY = mouse.y
+          return
+        }
+        var dx = mouse.x - anchorX
+        var dy = mouse.y - anchorY
+        if (dx * dx + dy * dy > 64) {
+          previewWin.requestScreensaverDismiss()
+        }
+      }
     }
   }
 }
