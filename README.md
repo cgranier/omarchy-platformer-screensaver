@@ -1,6 +1,9 @@
 # Omarchy Platformer Screensaver
 
-A native Wayland layer-shell screensaver **and drop-in playable retro pixel-art platformer** built for [Omarchy](https://omarchy.org/) using Quickshell and QtQuick Canvas.
+> [!TIP]
+> **Looking for the full 9-game arcade pack?** This project grew into **[omarchy-arcade-screensavers](https://github.com/cgranier/omarchy-arcade-screensavers)** — featuring **Omarchy Platformer** *(now with native 8-bit chiptune soundtrack & SFX!)* plus **Hypr-Blocks** (Tiling-WM Tetris), **Kernel Flight** (2.5D retro flight sim), **O-Maze Runner** (Pac-Man), **Kernel Defenders** (Space Invaders/Galaga), **Omarchy Pinball**, **Omarchy Breakout**, **Wayland Drift** (Asteroids), and **Symlink Snake**, all with Drop-In Play, Game Vibes editions, and an automatic idle rotator!
+
+A native Wayland screensaver **and drop-in playable retro pixel-art platformer** built for [Omarchy](https://omarchy.org/) using QtQuick Canvas.
 
 ![Live Theme-Morphing Gameplay Demo](docs/screenshots/demo.gif)
 
